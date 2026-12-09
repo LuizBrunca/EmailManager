@@ -29,7 +29,7 @@ FLASK_PORT = 5050
 
 # ── Version ────────────────────────────────────────────────────────────────────
 # Keep in sync with installer.iss's MyAppVersion when cutting a release.
-APP_VERSION       = '1.7.7'
+APP_VERSION       = '1.8.0'
 RELEASES_URL      = 'https://github.com/LuizBrunca/EmailManager/releases/latest'
 
 # ── Logger ─────────────────────────────────────────────────────────────────────
@@ -74,6 +74,408 @@ def _runtime_snapshot() -> dict[str, Any]:
     snapshot['notifications_enabled'] = _notifications_enabled
     return snapshot
 
+# ── Language (i18n) ────────────────────────────────────────────────────────────
+# The language lives in HKCU\Software\EmailManager\Language. The installer writes
+# its own language name there ("english" / "brazilianportuguese"); the Settings
+# page writes "en" / "pt-BR". With no value, the Windows display language decides.
+# The log stays in English on purpose (easier to debug and to search for errors).
+_APP_REG_PATH       = r'Software\EmailManager'
+_LANG_VALUE_NAME    = 'Language'
+DEFAULT_LANGUAGE    = 'en'
+_LANGUAGE_ALIASES   = {
+    'en': 'en', 'english': 'en', 'en-us': 'en',
+    'pt-br': 'pt-BR', 'pt': 'pt-BR', 'brazilianportuguese': 'pt-BR',
+}
+# Locale handed to the browser for date formatting.
+_JS_LOCALES = {'en': 'en-US', 'pt-BR': 'pt-BR'}
+
+STRINGS: dict[str, dict[str, str]] = {
+    'en': {
+        # Validation / API errors
+        'err.interval_min':        'Check interval must be at least 10 seconds.',
+        'err.interval_nan':        'Check interval must be a number.',
+        'err.accounts_list':       'Accounts must be a list.',
+        'err.account_invalid':     'Account {index} is invalid.',
+        'err.name_required':       'Account {index}: name is required.',
+        'err.duplicate_name':      'Duplicate account name: {name}.',
+        'err.email_invalid':       '{label}: enter a valid email address.',
+        'err.password_required':   '{label}: password or app password is required.',
+        'err.server_required':     '{label}: IMAP server is required.',
+        'err.port_range':          '{label}: IMAP port must be between 1 and 65535.',
+        'err.filter_required':     'Set at least one filter.',
+        'err.dates_invalid':       'Enter valid cleanup dates.',
+        'err.date_order':          'The start date cannot be after the end date.',
+        'err.preview_unreadable':  'Server returned {count} matching email(s) but none could be read (see log for the raw IMAP response).',
+        'err.toast_expired':       'This notification has expired. It will be shown again on the next check.',
+        'err.account_not_found_named': 'Account not found: {account}',
+        'err.account_not_found':   'Account not found.',
+        'err.mark_read_failed':    'Could not mark the email as read on {account}.',
+        'err.mark_read_exc':       'Could not mark the email as read: {error}',
+        'err.invalid_json':        'Invalid JSON',
+        'err.invalid_action':      'Invalid action.',
+        'err.invalid_account_data': 'Invalid account data.',
+        'err.invalid_language':    'Invalid language.',
+        'err.inbox_unavailable':   'Connected, but INBOX could not be opened.',
+        'err.folder_not_found':    'Folder not found: {folder}',
+        'err.mailbox_changed':     'Mailbox contents changed since the preview. Run Preview again before deleting.',
+        'acct.fallback_label':     'Account {index}',
+        'mail.no_subject':         '(no subject)',
+
+        # Notifications
+        'toast.new_email':         'New email — {name}',
+        'toast.email_summary':     'From: {sender}\nSubject: {subject}',
+        'toast.email_body':        '\nBody: {body}',
+        'toast.open_email':        'Open email',
+        'toast.mark_read':         'Mark as read',
+        'toast.read_error':        'Error reading {name}: {error}',
+        'toast.config_error':      'Could not load config: {error}',
+        'toast.no_accounts':       'No accounts configured.\nOpen Settings to add one.',
+        'toast.started':           'Monitoring started.\nLog: {path}',
+        'toast.stopped':           'Monitoring stopped.',
+        'toast.log_missing':       'Log file not found:\n{path}',
+        'toast.exiting':           'Exiting...',
+        'toast.not_running':       'EmailManager is not running, so the email was not marked as read.',
+
+        # Tray menu
+        'tray.notifications_on':   'Notifications: On',
+        'tray.notifications_off':  'Notifications: Off',
+        'tray.view_log':           'View Log',
+        'tray.exit':               'Exit',
+
+        # Shared UI
+        'nav.settings':            'Settings',
+        'nav.cleanup':             'Cleanup',
+        'action.start':            'Start',
+        'action.stop':             'Stop',
+        'action.restart':          'Restart',
+        'ui.loading':              'Loading…',
+        'ui.error':                'Error',
+        'ui.unknown_error':        'Unknown error',
+        'ui.unreachable':          'Could not reach the app.',
+
+        # Settings page
+        's.eyebrow':               'Local inbox control',
+        's.headline':              'Your mail, quietly under control.',
+        's.intro':                 'Monitor every configured inbox, tune notifications, and catch connection issues before they become missed messages.',
+        's.notifications':         'Notifications',
+        's.status_aria':           'Monitoring status',
+        's.monitoring':            'Monitoring',
+        's.accounts':              'Accounts',
+        's.last_check':            'Last check',
+        's.n_configured':          '{n} configured',
+        's.not_yet':               'Not yet',
+        's.general':               'General',
+        's.interval':              'Check interval (seconds)',
+        's.interval_hint':         'Minimum: 10 seconds',
+        's.max_age':               'Only notify unread mail received in the last (days)',
+        's.max_age_hint':          'Prevents a flood of notifications for old unread mail. 0 = no limit.',
+        's.language':              'Language',
+        's.language_hint':         'The page reloads in the new language after saving.',
+        's.start_with_windows':    'Start EmailManager automatically when Windows starts',
+        's.email_accounts':        'Email Accounts',
+        's.add_account':           'Add Account',
+        's.no_accounts':           'No accounts configured. Click "Add Account" to get started.',
+        's.save':                  'Save & Apply',
+        's.unsaved':               'Unsaved changes',
+        's.save_restarts':         'Saving restarts monitoring.',
+        's.check_updates':         'Check for updates',
+        's.no_recent_check':       'No recent check',
+        's.new_account':           'New Account',
+        's.account_name':          'Account name',
+        's.account_name_ph':       'e.g. Work Gmail',
+        's.notify_account':        'Enable notifications for this account',
+        's.notify_non_important':  'Notify non-important emails',
+        's.url':                   'URL to open on notification',
+        's.url_hint':              'Opened when clicking a toast notification.',
+        's.email':                 'Email address',
+        's.email_ph':              'you@example.com',
+        's.password':              'Password / App Password',
+        's.show_password':         'Show password',
+        's.hide_password':         'Hide password',
+        's.imap_server':           'IMAP server',
+        's.imap_port':             'IMAP port',
+        's.verify_ssl':            'Verify SSL certificate (uncheck only for a trusted internal server with a self-signed certificate)',
+        's.blacklist':             'Blacklist',
+        's.blacklist_hint':        'One sender per line. Matching emails are moved to trash.',
+        's.whitelist':             'Whitelist',
+        's.whitelist_hint':        'One sender per line. If set, only these senders trigger notifications.',
+        's.importants':            'Importants',
+        's.importants_hint':       'One sender per line. These always trigger notifications and the email is <strong>left unread</strong> until you read it manually.',
+        's.test_connection':       'Test connection',
+        's.remove':                'Remove',
+        's.this_account':          'this account',
+        's.confirm_remove':        'Remove {name} from EmailManager?',
+        's.load_failed':           'Could not load settings.',
+        's.names_unique':          'Account names must be unique.',
+        's.testing':               'Testing…',
+        's.connecting':            'Connecting securely to the IMAP server…',
+        's.connection_failed':     'Connection failed.',
+        's.connected':             '✓ Connected · {n} folder(s) found',
+        's.active':                'Active',
+        's.stopped':               'Stopped',
+        's.enabled':               'Enabled',
+        's.muted':                 'Muted',
+        's.mute_notifications':    'Mute notifications',
+        's.enable_notifications':  'Enable notifications',
+        's.status_ok':             'Healthy',
+        's.status_error':          'Error',
+        's.status_checking':       'Checking',
+        's.unavailable':           'Unavailable',
+        's.updating_notifications': 'Updating notifications…',
+        's.updating_monitoring':   'Updating monitoring…',
+        's.action_failed':         'Action failed.',
+        's.updated':               '✓ Updated.',
+        's.saving':                'Saving settings…',
+        's.saved':                 '✓ Saved — monitoring restarted.',
+
+        # Cleanup page
+        'c.eyebrow':               'Mailbox cleanup',
+        'c.headline':              'Find the noise. Remove it safely.',
+        'c.intro':                 'Search a real IMAP folder, review the exact matches, and only then permanently remove the selected batch.',
+        'c.target':                'Target',
+        'c.account':               'Account',
+        'c.select_account':        '— select account —',
+        'c.folder':                'Folder',
+        'c.folder_hint':           'Select an account to load its real folder list.',
+        'c.filters':               'Filters',
+        'c.filters_note':          '— at least one required, combined with AND',
+        'c.sender':                'Sender (partial or full)',
+        'c.sender_ph':             'e.g.  spam@example.com  or  @newsletter.com  or  marketing',
+        'c.date_from':             'Received from',
+        'c.date_to':               'Received up to',
+        'c.results':               'Results',
+        'c.warning':               '⚠ Deletion is permanent and cannot be undone.',
+        'c.col_from':              'From',
+        'c.col_subject':           'Subject',
+        'c.col_date':              'Date',
+        'c.preview':               'Preview',
+        'c.delete_pre':            'Delete',
+        'c.delete_post':           'emails permanently',
+        'c.loading_folders':       'Loading folders…',
+        'c.folders_found':         '{n} folder(s) found.',
+        'c.folders_failed':        'Could not load folders.',
+        'c.filters_changed':       'Filters changed — run Preview again.',
+        'c.select_account_first':  'Select an account first.',
+        'c.searching':             'Searching…',
+        'c.showing_first':         '(showing first 200 of {total})',
+        'c.confirm_delete':        'Permanently delete {n} email(s)?\n\nThis cannot be undone.',
+        'c.deleting':              'Deleting…',
+        'c.deleted':               '✓ {n} email(s) deleted.',
+    },
+    'pt-BR': {
+        # Validation / API errors
+        'err.interval_min':        'O intervalo de verificação deve ser de pelo menos 10 segundos.',
+        'err.interval_nan':        'O intervalo de verificação deve ser um número.',
+        'err.accounts_list':       'As contas devem ser uma lista.',
+        'err.account_invalid':     'A conta {index} é inválida.',
+        'err.name_required':       'Conta {index}: o nome é obrigatório.',
+        'err.duplicate_name':      'Nome de conta repetido: {name}.',
+        'err.email_invalid':       '{label}: informe um endereço de e-mail válido.',
+        'err.password_required':   '{label}: a senha ou senha de app é obrigatória.',
+        'err.server_required':     '{label}: o servidor IMAP é obrigatório.',
+        'err.port_range':          '{label}: a porta IMAP deve estar entre 1 e 65535.',
+        'err.filter_required':     'Defina pelo menos um filtro.',
+        'err.dates_invalid':       'Informe datas válidas para a limpeza.',
+        'err.date_order':          'A data inicial não pode ser posterior à data final.',
+        'err.preview_unreadable':  'O servidor encontrou {count} e-mail(s), mas nenhum pôde ser lido (veja no log a resposta IMAP original).',
+        'err.toast_expired':       'Esta notificação expirou. Ela vai aparecer de novo na próxima verificação.',
+        'err.account_not_found_named': 'Conta não encontrada: {account}',
+        'err.account_not_found':   'Conta não encontrada.',
+        'err.mark_read_failed':    'Não foi possível marcar o e-mail como lido em {account}.',
+        'err.mark_read_exc':       'Não foi possível marcar o e-mail como lido: {error}',
+        'err.invalid_json':        'JSON inválido',
+        'err.invalid_action':      'Ação inválida.',
+        'err.invalid_account_data': 'Dados da conta inválidos.',
+        'err.invalid_language':    'Idioma inválido.',
+        'err.inbox_unavailable':   'Conectado, mas não foi possível abrir a caixa de entrada (INBOX).',
+        'err.folder_not_found':    'Pasta não encontrada: {folder}',
+        'err.mailbox_changed':     'A caixa de e-mail mudou desde a pré-visualização. Clique em Pré-visualizar de novo antes de excluir.',
+        'acct.fallback_label':     'Conta {index}',
+        'mail.no_subject':         '(sem assunto)',
+
+        # Notifications
+        'toast.new_email':         'Novo e-mail — {name}',
+        'toast.email_summary':     'De: {sender}\nAssunto: {subject}',
+        'toast.email_body':        '\nCorpo: {body}',
+        'toast.open_email':        'Abrir e-mail',
+        'toast.mark_read':         'Marcar como lido',
+        'toast.read_error':        'Erro ao ler {name}: {error}',
+        'toast.config_error':      'Não foi possível carregar a configuração: {error}',
+        'toast.no_accounts':       'Nenhuma conta configurada.\nAbra as Configurações para adicionar uma.',
+        'toast.started':           'Monitoramento iniciado.\nLog: {path}',
+        'toast.stopped':           'Monitoramento parado.',
+        'toast.log_missing':       'Arquivo de log não encontrado:\n{path}',
+        'toast.exiting':           'Saindo...',
+        'toast.not_running':       'O EmailManager não está em execução, então o e-mail não foi marcado como lido.',
+
+        # Tray menu
+        'tray.notifications_on':   'Notificações: Ativadas',
+        'tray.notifications_off':  'Notificações: Desativadas',
+        'tray.view_log':           'Ver log',
+        'tray.exit':               'Sair',
+
+        # Shared UI
+        'nav.settings':            'Configurações',
+        'nav.cleanup':             'Limpeza',
+        'action.start':            'Iniciar',
+        'action.stop':             'Parar',
+        'action.restart':          'Reiniciar',
+        'ui.loading':              'Carregando…',
+        'ui.error':                'Erro',
+        'ui.unknown_error':        'Erro desconhecido',
+        'ui.unreachable':          'Não foi possível se comunicar com o app.',
+
+        # Settings page
+        's.eyebrow':               'Controle local da caixa de entrada',
+        's.headline':              'Seus e-mails sob controle, sem barulho.',
+        's.intro':                 'Monitore todas as caixas configuradas, ajuste as notificações e identifique problemas de conexão antes que virem mensagens perdidas.',
+        's.notifications':         'Notificações',
+        's.status_aria':           'Status do monitoramento',
+        's.monitoring':            'Monitoramento',
+        's.accounts':              'Contas',
+        's.last_check':            'Última verificação',
+        's.n_configured':          '{n} configurada(s)',
+        's.not_yet':               'Ainda não',
+        's.general':               'Geral',
+        's.interval':              'Intervalo de verificação (segundos)',
+        's.interval_hint':         'Mínimo: 10 segundos',
+        's.max_age':               'Só notificar e-mails não lidos recebidos nos últimos (dias)',
+        's.max_age_hint':          'Evita uma enxurrada de notificações de e-mails antigos não lidos. 0 = sem limite.',
+        's.language':              'Idioma',
+        's.language_hint':         'A página é recarregada no novo idioma ao salvar.',
+        's.start_with_windows':    'Iniciar o EmailManager automaticamente com o Windows',
+        's.email_accounts':        'Contas de e-mail',
+        's.add_account':           'Adicionar conta',
+        's.no_accounts':           'Nenhuma conta configurada. Clique em "Adicionar conta" para começar.',
+        's.save':                  'Salvar e aplicar',
+        's.unsaved':               'Alterações não salvas',
+        's.save_restarts':         'Salvar reinicia o monitoramento.',
+        's.check_updates':         'Verificar atualizações',
+        's.no_recent_check':       'Nenhuma verificação recente',
+        's.new_account':           'Nova conta',
+        's.account_name':          'Nome da conta',
+        's.account_name_ph':       'ex.: Gmail do trabalho',
+        's.notify_account':        'Ativar notificações para esta conta',
+        's.notify_non_important':  'Notificar e-mails não importantes',
+        's.url':                   'URL aberta pela notificação',
+        's.url_hint':              'Aberta ao clicar na notificação.',
+        's.email':                 'Endereço de e-mail',
+        's.email_ph':              'voce@exemplo.com',
+        's.password':              'Senha / Senha de app',
+        's.show_password':         'Mostrar senha',
+        's.hide_password':         'Ocultar senha',
+        's.imap_server':           'Servidor IMAP',
+        's.imap_port':             'Porta IMAP',
+        's.verify_ssl':            'Verificar o certificado SSL (desmarque só para um servidor interno confiável com certificado autoassinado)',
+        's.blacklist':             'Lista de bloqueio',
+        's.blacklist_hint':        'Um remetente por linha. Os e-mails desses remetentes vão para a lixeira.',
+        's.whitelist':             'Lista de permissão',
+        's.whitelist_hint':        'Um remetente por linha. Se preenchida, só esses remetentes geram notificações.',
+        's.importants':            'Importantes',
+        's.importants_hint':       'Um remetente por linha. Esses sempre geram notificação e o e-mail <strong>continua não lido</strong> até você abri-lo.',
+        's.test_connection':       'Testar conexão',
+        's.remove':                'Remover',
+        's.this_account':          'esta conta',
+        's.confirm_remove':        'Remover {name} do EmailManager?',
+        's.load_failed':           'Não foi possível carregar as configurações.',
+        's.names_unique':          'Os nomes das contas devem ser diferentes entre si.',
+        's.testing':               'Testando…',
+        's.connecting':            'Conectando com segurança ao servidor IMAP…',
+        's.connection_failed':     'Falha na conexão.',
+        's.connected':             '✓ Conectado · {n} pasta(s) encontrada(s)',
+        's.active':                'Ativo',
+        's.stopped':               'Parado',
+        's.enabled':               'Ativadas',
+        's.muted':                 'Silenciadas',
+        's.mute_notifications':    'Silenciar notificações',
+        's.enable_notifications':  'Ativar notificações',
+        's.status_ok':             'Funcionando',
+        's.status_error':          'Erro',
+        's.status_checking':       'Verificando',
+        's.unavailable':           'Indisponível',
+        's.updating_notifications': 'Atualizando notificações…',
+        's.updating_monitoring':   'Atualizando monitoramento…',
+        's.action_failed':         'A ação falhou.',
+        's.updated':               '✓ Atualizado.',
+        's.saving':                'Salvando configurações…',
+        's.saved':                 '✓ Salvo — monitoramento reiniciado.',
+
+        # Cleanup page
+        'c.eyebrow':               'Limpeza da caixa de e-mail',
+        'c.headline':              'Encontre o lixo. Remova com segurança.',
+        'c.intro':                 'Pesquise uma pasta IMAP real, revise exatamente o que foi encontrado e só então exclua o lote de forma definitiva.',
+        'c.target':                'Onde procurar',
+        'c.account':               'Conta',
+        'c.select_account':        '— selecione a conta —',
+        'c.folder':                'Pasta',
+        'c.folder_hint':           'Selecione uma conta para carregar as pastas dela.',
+        'c.filters':               'Filtros',
+        'c.filters_note':          '— pelo menos um é obrigatório; todos precisam ser atendidos',
+        'c.sender':                'Remetente (parcial ou completo)',
+        'c.sender_ph':             'ex.:  spam@exemplo.com  ou  @newsletter.com  ou  marketing',
+        'c.date_from':             'Recebidos a partir de',
+        'c.date_to':               'Recebidos até',
+        'c.results':               'Resultados',
+        'c.warning':               '⚠ A exclusão é definitiva e não pode ser desfeita.',
+        'c.col_from':              'De',
+        'c.col_subject':           'Assunto',
+        'c.col_date':              'Data',
+        'c.preview':               'Pré-visualizar',
+        'c.delete_pre':            'Excluir',
+        'c.delete_post':           'e-mails definitivamente',
+        'c.loading_folders':       'Carregando pastas…',
+        'c.folders_found':         '{n} pasta(s) encontrada(s).',
+        'c.folders_failed':        'Não foi possível carregar as pastas.',
+        'c.filters_changed':       'Os filtros mudaram — clique em Pré-visualizar de novo.',
+        'c.select_account_first':  'Selecione uma conta primeiro.',
+        'c.searching':             'Pesquisando…',
+        'c.showing_first':         '(mostrando os primeiros 200 de {total})',
+        'c.confirm_delete':        'Excluir definitivamente {n} e-mail(s)?\n\nIsso não pode ser desfeito.',
+        'c.deleting':              'Excluindo…',
+        'c.deleted':               '✓ {n} e-mail(s) excluído(s).',
+    },
+}
+
+def _normalize_language(value: Any) -> str | None:
+    return _LANGUAGE_ALIASES.get(str(value or '').strip().lower())
+
+def _windows_ui_language() -> str:
+    try:
+        import ctypes
+        langid = ctypes.windll.kernel32.GetUserDefaultUILanguage()
+        return 'pt-BR' if (langid & 0x3FF) == 0x16 else DEFAULT_LANGUAGE  # 0x16 = LANG_PORTUGUESE
+    except Exception:
+        return DEFAULT_LANGUAGE
+
+def read_language_setting() -> str:
+    """Registry value (installer or Settings page) → Windows display language → English."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _APP_REG_PATH) as key:
+            value, _ = winreg.QueryValueEx(key, _LANG_VALUE_NAME)
+        language = _normalize_language(value)
+        if language:
+            return language
+    except OSError:
+        pass
+    return _windows_ui_language()
+
+def save_language_setting(language: str) -> None:
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, _APP_REG_PATH) as key:
+        winreg.SetValueEx(key, _LANG_VALUE_NAME, 0, winreg.REG_SZ, language)
+
+_language: str = read_language_setting()
+
+def set_language(language: str) -> None:
+    global _language
+    _language = language
+    if tray_icon:
+        tray_icon.update_menu()
+
+def t(key: str, **values: Any) -> str:
+    """Translated text for key, falling back to English, then to the key itself."""
+    text = STRINGS[_language].get(key) or STRINGS[DEFAULT_LANGUAGE].get(key, key)
+    return text.format(**values) if values else text
+
 # ── Flask app ──────────────────────────────────────────────────────────────────
 logging.getLogger('werkzeug').setLevel(logging.ERROR)
 web_app = Flask(__name__)
@@ -112,18 +514,21 @@ def _validate_config(data: dict[str, Any]) -> list[str]:
     try:
         interval = int(data.get('interval', 30))
         if interval < 10:
-            errors.append('Check interval must be at least 10 seconds.')
+            errors.append(t('err.interval_min'))
     except (TypeError, ValueError):
-        errors.append('Check interval must be a number.')
+        errors.append(t('err.interval_nan'))
+
+    if 'language' in data and not _normalize_language(data.get('language')):
+        errors.append(t('err.invalid_language'))
 
     accounts = data.get('accounts', [])
     if not isinstance(accounts, list):
-        return errors + ['Accounts must be a list.']
+        return errors + [t('err.accounts_list')]
 
     seen_names: set[str] = set()
     for index, account in enumerate(accounts, start=1):
         if not isinstance(account, dict):
-            errors.append(f'Account {index} is invalid.')
+            errors.append(t('err.account_invalid', index=index))
             continue
         account_auth = account.get('account') if isinstance(account.get('account'), dict) else {}
         account_imap = account.get('imap') if isinstance(account.get('imap'), dict) else {}
@@ -136,21 +541,21 @@ def _validate_config(data: dict[str, Any]) -> list[str]:
         except (TypeError, ValueError):
             port = 0
 
-        label = name or f'Account {index}'
+        label = name or t('acct.fallback_label', index=index)
         if not name:
-            errors.append(f'Account {index}: name is required.')
+            errors.append(t('err.name_required', index=index))
         elif name.casefold() in seen_names:
-            errors.append(f'Duplicate account name: {name}.')
+            errors.append(t('err.duplicate_name', name=name))
         else:
             seen_names.add(name.casefold())
         if not email_address or '@' not in email_address:
-            errors.append(f'{label}: enter a valid email address.')
+            errors.append(t('err.email_invalid', label=label))
         if not password:
-            errors.append(f'{label}: password or app password is required.')
+            errors.append(t('err.password_required', label=label))
         if not server:
-            errors.append(f'{label}: IMAP server is required.')
+            errors.append(t('err.server_required', label=label))
         if not 1 <= port <= 65535:
-            errors.append(f'{label}: IMAP port must be between 1 and 65535.')
+            errors.append(t('err.port_range', label=label))
     return errors
 
 # ── Start with Windows ────────────────────────────────────────────────────────
@@ -240,14 +645,14 @@ def _build_criteria(sender: str, date_from: str, date_to: str) -> str:
 
 def _cleanup_filter_error(sender: str, date_from: str, date_to: str) -> str | None:
     if not sender and not date_from and not date_to:
-        return 'Set at least one filter.'
+        return t('err.filter_required')
     try:
         start = _dt.strptime(date_from, '%Y-%m-%d') if date_from else None
         end = _dt.strptime(date_to, '%Y-%m-%d') if date_to else None
     except ValueError:
-        return 'Enter valid cleanup dates.'
+        return t('err.dates_invalid')
     if start and end and start > end:
-        return 'The start date cannot be after the end date.'
+        return t('err.date_order')
     return None
 
 _UID_RE = _re_compile(r'UID (\d+)')
@@ -282,7 +687,7 @@ def _fetch_preview(conn: imaplib.IMAP4_SSL, uids: list[bytes], limit: int = 200)
             preview.append({
                 'uid':     m.group(1),
                 'from':    _decode_hdr(msg.get('From', '')),
-                'subject': _decode_hdr(msg.get('Subject', '(no subject)')),
+                'subject': _decode_hdr(msg.get('Subject', t('mail.no_subject'))),
                 'date':    msg.get('Date', ''),
             })
         except Exception:
@@ -290,10 +695,7 @@ def _fetch_preview(conn: imaplib.IMAP4_SSL, uids: list[bytes], limit: int = 200)
 
     if not preview:
         _logger.warning('Cleanup preview: %d UID(s) requested but 0 parsed — raw response: %r', len(subset), raw)
-        raise RuntimeError(
-            f'Server returned {len(subset)} matching email(s) but none could be read '
-            f'(see log for the raw IMAP response).'
-        )
+        raise RuntimeError(t('err.preview_unreadable', count=len(subset)))
     return preview
 
 def _imap_folder(folder: str) -> str:
@@ -375,22 +777,22 @@ def _run_powershell(ps: str) -> None:
     )
 
 def _show_toast(title: str, message: str, url: str, tag: str = '', group: str = '', mark_read_uri: str = '') -> None:
-    t = _ps_escape(title)
-    m = _ps_escape(message)
+    title_ps = _ps_escape(title)
+    message_ps = _ps_escape(message)
 
     ps = f"""
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] > $null
 $template = [Windows.UI.Notifications.ToastTemplateType]::ToastText02
 $xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent($template)
 $texts = $xml.GetElementsByTagName('text')
-$texts.Item(0).AppendChild($xml.CreateTextNode('{t}')) > $null
-$texts.Item(1).AppendChild($xml.CreateTextNode('{m}')) > $null
+$texts.Item(0).AppendChild($xml.CreateTextNode('{title_ps}')) > $null
+$texts.Item(1).AppendChild($xml.CreateTextNode('{message_ps}')) > $null
 """
     buttons = []
     if url:
-        buttons.append(('Open email', url))
+        buttons.append((t('toast.open_email'), url))
     if mark_read_uri:
-        buttons.append(('Mark as read', mark_read_uri))
+        buttons.append((t('toast.mark_read'), mark_read_uri))
     if buttons:
         ps += "$actions = $xml.CreateElement('actions')\n"
         for label, uri in buttons:
@@ -484,18 +886,18 @@ def _mark_read_from_toast(token: str) -> tuple[bool, str]:
     with _toast_lock:
         target = _toast_targets.get(token)
     if not target:
-        return False, 'This notification has expired. It will be shown again on the next check.'
+        return False, t('err.toast_expired')
     account, uid = target
 
     config = read_config()
     acct_cfg = next((a for a in config.get('accounts', []) if a.get('nome') == account), None)
     if not acct_cfg:
-        return False, f'Account not found: {account}'
+        return False, t('err.account_not_found_named', account=account)
 
     with EzReader(acct_cfg['imap'], acct_cfg['account']) as r:
         ok = r.mark_as_read(EzMail(uid=uid, sender='', subject='', body=''))
     if not ok:
-        return False, f'Could not mark the email as read on {account}.'
+        return False, t('err.mark_read_failed', account=account)
 
     with _toast_lock:
         _marked_read.add((account, uid))
@@ -540,7 +942,7 @@ def _handle_toast_action_cli(uri: str) -> None:
         pass  # the running instance already reported the problem with a toast
     except Exception as exc:
         _logger.warning('Toast action %r could not reach the running instance: %s', action, exc)
-        _show_toast('EmailManager', 'EmailManager is not running, so the email was not marked as read.', '')
+        _show_toast('EmailManager', t('toast.not_running'), '')
 
 def _within_notify_window(date: _dt | None, max_age_days: int) -> bool:
     """True if the email is recent enough to warrant a notification.
@@ -554,6 +956,14 @@ def _within_notify_window(date: _dt | None, max_age_days: int) -> bool:
     return (now - date) <= _timedelta(days=max_age_days)
 
 # ── Email processing ───────────────────────────────────────────────────────────
+def _email_toast_text(sender: str, email: EzMail) -> str:
+    message = t('toast.email_summary', sender=sender, subject=email.subject)
+    body = email.body.lower()
+    # Verification codes: show the body so the code can be read from the toast.
+    if ' code ' in body or ' código ' in body:
+        message += t('toast.email_body', body=email.body.replace('\n', ' '))
+    return message
+
 def process_account(
     name: str, reader: EzReader, url: str,
     black_list: list[str], white_list: list[str], important_list: list[str],
@@ -595,15 +1005,12 @@ def process_account(
                         # Marked read from the toast while this cycle was fetching.
                         important_uids.add(uid)
                         continue
-                    message = f'From: {sender}\nSubject: {email.subject}'
-                    body = email.body.lower()
-                    if ' code ' in body or ' código ' in body:
-                        message += f'\nBody: {email.body.replace(chr(10), " ")}'
+                    message = _email_toast_text(sender, email)
                     if notify_enabled and recent:
                         _logger.info('[%s] IMPORTANT — notifying (left unread): %s', name, sender)
                         important_uids.add(uid)
                         notify(
-                            f'New email — {name}', message, url,
+                            t('toast.new_email', name=name), message, url,
                             tag=_toast_tag(name, uid), group=_TOAST_GROUP_IMPORTANT,
                             mark_read_uri=f'{_TOAST_SCHEME}:read/{_toast_token(name, uid)}',
                         )
@@ -619,14 +1026,11 @@ def process_account(
                     result['silenced'] += 1
                     continue
 
-                message = f'From: {sender}\nSubject: {email.subject}'
-                body = email.body.lower()
-                if ' code ' in body or ' código ' in body:
-                    message += f'\nBody: {email.body.replace(chr(10), " ")}'
+                message = _email_toast_text(sender, email)
 
                 if notify_enabled and notify_non_important and recent:
                     _logger.info('[%s] NOTIFYING — from: %s | subject: %s', name, sender, email.subject)
-                    notify(f'New email — {name}', message, url)
+                    notify(t('toast.new_email', name=name), message, url)
                     result['notified'] += 1
                 else:
                     _logger.info('[%s] READ (no notify) — from: %s | subject: %s', name, sender, email.subject)
@@ -645,7 +1049,7 @@ def process_account(
         })
         if notify_enabled:
             try:
-                notify('EmailManager', f'Error reading {name}: {type(exc).__name__}: {exc}')
+                notify('EmailManager', t('toast.read_error', name=name, error=f'{type(exc).__name__}: {exc}'))
             except Exception:
                 pass
         return result
@@ -658,12 +1062,12 @@ def _background_loop(event: threading.Event) -> None:
         notify_max_age_days = int(config.get('notify_max_age_days', 5))
     except Exception as exc:
         _logger.exception('Could not load config: %s', exc)
-        notify('EmailManager', f'Could not load config: {exc}')
+        notify('EmailManager', t('toast.config_error', error=exc))
         return
 
     if not readers:
         _logger.warning('No accounts configured')
-        notify('EmailManager', 'No accounts configured.\nOpen Settings to add one.')
+        notify('EmailManager', t('toast.no_accounts'))
         return
 
     cycle = 0
@@ -702,13 +1106,13 @@ def _start() -> None:
     bg_thread = threading.Thread(target=_background_loop, args=(stop_event,), daemon=True)
     bg_thread.start()
     _update_icon()
-    notify('EmailManager', f'Monitoring started.\nLog: {LOG_PATH}')
+    notify('EmailManager', t('toast.started', path=LOG_PATH))
 
 def _stop() -> None:
     _logger.info('Stopping monitoring')
     stop_event.set()
     _update_icon()
-    notify('EmailManager', 'Monitoring stopped.')
+    notify('EmailManager', t('toast.stopped'))
 
 def _restart() -> None:
     _logger.info('Restarting monitoring')
@@ -734,7 +1138,7 @@ def on_cleanup(_icon: Icon, _item: MenuItem) -> None:
 
 def on_view_log(_icon: Icon, _item: MenuItem) -> None:
     if not os.path.exists(LOG_PATH):
-        notify('EmailManager', f'Log file not found:\n{LOG_PATH}')
+        notify('EmailManager', t('toast.log_missing', path=LOG_PATH))
         return
     os.startfile(LOG_PATH)
 
@@ -749,7 +1153,7 @@ def on_stop(_icon: Icon, _item: MenuItem) -> None:
 
 def on_exit(tray: Icon, _item: MenuItem) -> None:
     stop_event.set()
-    notify('EmailManager', 'Exiting...')
+    notify('EmailManager', t('toast.exiting'))
     tray.stop()
     os._exit(0)
 
@@ -1042,15 +1446,27 @@ _BASE_CSS = r"""
   }
 """
 
+# Dropped at the top of each page's <script>: the active language's strings
+# (rendered by Jinja) and tr(key, {name: value}) to look one up and fill it in.
+_I18N_JS = r"""const I18N = {{ strings|tojson }};
+const PAGE_LANG = {{ lang|tojson }};
+const LOCALE = {{ js_locale|tojson }};
+function tr(key, vars = {}) {
+  let text = I18N[key] ?? key;
+  // A function replacement, so "$&" and the like in a value are kept literally.
+  for (const [name, value] of Object.entries(vars)) text = text.replaceAll('{' + name + '}', () => String(value));
+  return text;
+}"""
+
 _BRAND_SVG = r"""<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5 12 13l9-6.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/></svg>"""
 
 # ── Settings page ──────────────────────────────────────────────────────────────
 _SETTINGS_HTML = r"""<!DOCTYPE html>
-<html lang="en">
+<html lang="{{ lang }}">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>EmailManager — Settings</title>
+<title>EmailManager — {{ t('nav.settings') }}</title>
 <link rel="icon" type="image/x-icon" href="/favicon.ico">
 <style>
 """ + _BASE_CSS + r"""
@@ -1104,8 +1520,8 @@ _SETTINGS_HTML = r"""<!DOCTYPE html>
 <div class="topbar">
   <div class="brand">""" + _BRAND_SVG + r"""<h1>EmailManager</h1></div>
   <nav class="topnav">
-    <a href="/" class="topnav-link active">Settings</a>
-    <a href="/cleanup" class="topnav-link">Cleanup</a>
+    <a href="/" class="topnav-link active">{{ t('nav.settings') }}</a>
+    <a href="/cleanup" class="topnav-link">{{ t('nav.cleanup') }}</a>
   </nav>
 </div>
 
@@ -1113,55 +1529,63 @@ _SETTINGS_HTML = r"""<!DOCTYPE html>
 
   <section class="page-heading">
     <div>
-      <div class="eyebrow">Local inbox control</div>
-      <h2>Your mail, quietly under control.</h2>
-      <p>Monitor every configured inbox, tune notifications, and catch connection issues before they become missed messages.</p>
+      <div class="eyebrow">{{ t('s.eyebrow') }}</div>
+      <h2>{{ t('s.headline') }}</h2>
+      <p>{{ t('s.intro') }}</p>
     </div>
     <div class="quick-actions">
-      <button class="btn btn-outline btn-sm" id="notifications-btn" onclick="monitorAction('toggle_notifications')">Notifications</button>
-      <button class="btn btn-outline btn-sm" id="monitor-btn" onclick="monitorAction('stop')">Stop</button>
-      <button class="btn btn-outline btn-sm" onclick="monitorAction('restart')">Restart</button>
+      <button class="btn btn-outline btn-sm" id="notifications-btn" onclick="monitorAction('toggle_notifications')">{{ t('s.notifications') }}</button>
+      <button class="btn btn-outline btn-sm" id="monitor-btn" onclick="monitorAction('stop')">{{ t('action.stop') }}</button>
+      <button class="btn btn-outline btn-sm" onclick="monitorAction('restart')">{{ t('action.restart') }}</button>
     </div>
   </section>
 
-  <section class="stats-grid" aria-label="Monitoring status">
-    <div class="stat-card"><div class="stat-label">Monitoring</div><div class="stat-value"><span id="monitor-dot" class="status-dot"></span><span id="monitor-value" class="stat-value-text">Loading…</span></div></div>
-    <div class="stat-card"><div class="stat-label">Notifications</div><div class="stat-value"><span id="notification-dot" class="status-dot"></span><span id="notification-value" class="stat-value-text">Loading…</span></div></div>
-    <div class="stat-card"><div class="stat-label">Accounts</div><div class="stat-value"><span class="status-dot ok"></span><span id="account-count" class="stat-value-text">0 configured</span></div></div>
-    <div class="stat-card"><div class="stat-label">Last check</div><div class="stat-value"><span class="status-dot" id="cycle-dot"></span><span id="last-cycle" class="stat-value-text">Not yet</span></div></div>
+  <section class="stats-grid" aria-label="{{ t('s.status_aria') }}">
+    <div class="stat-card"><div class="stat-label">{{ t('s.monitoring') }}</div><div class="stat-value"><span id="monitor-dot" class="status-dot"></span><span id="monitor-value" class="stat-value-text">{{ t('ui.loading') }}</span></div></div>
+    <div class="stat-card"><div class="stat-label">{{ t('s.notifications') }}</div><div class="stat-value"><span id="notification-dot" class="status-dot"></span><span id="notification-value" class="stat-value-text">{{ t('ui.loading') }}</span></div></div>
+    <div class="stat-card"><div class="stat-label">{{ t('s.accounts') }}</div><div class="stat-value"><span class="status-dot ok"></span><span id="account-count" class="stat-value-text">{{ t('s.n_configured', n=0) }}</span></div></div>
+    <div class="stat-card"><div class="stat-label">{{ t('s.last_check') }}</div><div class="stat-value"><span class="status-dot" id="cycle-dot"></span><span id="last-cycle" class="stat-value-text">{{ t('s.not_yet') }}</span></div></div>
   </section>
 
   <div class="card">
-    <div class="card-title"><span class="title-lead"><span class="title-bar"></span>General</span></div>
+    <div class="card-title"><span class="title-lead"><span class="title-bar"></span>{{ t('s.general') }}</span></div>
     <div class="form-grid">
       <div class="form-row">
-        <label for="interval">Check interval (seconds)</label>
+        <label for="interval">{{ t('s.interval') }}</label>
         <input type="number" id="interval" min="10" step="5" value="30">
-        <span class="hint">Minimum: 10 seconds</span>
+        <span class="hint">{{ t('s.interval_hint') }}</span>
       </div>
       <div class="form-row">
-        <label for="notify_max_age_days">Only notify unread mail received in the last (days)</label>
+        <label for="notify_max_age_days">{{ t('s.max_age') }}</label>
         <input type="number" id="notify_max_age_days" min="0" step="1" value="5">
-        <span class="hint">Prevents a flood of notifications for old unread mail. 0 = no limit.</span>
+        <span class="hint">{{ t('s.max_age_hint') }}</span>
+      </div>
+      <div class="form-row">
+        <label for="language">{{ t('s.language') }}</label>
+        <select id="language">
+          <option value="en"{% if lang == 'en' %} selected{% endif %}>English</option>
+          <option value="pt-BR"{% if lang == 'pt-BR' %} selected{% endif %}>Português (Brasil)</option>
+        </select>
+        <span class="hint">{{ t('s.language_hint') }}</span>
       </div>
     </div>
     <label class="form-row-checkbox" style="margin-top:2px">
       <input type="checkbox" id="start_with_windows">
-      <span>Start EmailManager automatically when Windows starts</span>
+      <span>{{ t('s.start_with_windows') }}</span>
     </label>
   </div>
 
   <div class="card">
     <div class="card-title">
-      <span class="title-lead"><span class="title-bar"></span>Email Accounts</span>
+      <span class="title-lead"><span class="title-bar"></span>{{ t('s.email_accounts') }}</span>
       <button class="btn btn-outline btn-sm" onclick="addAccount()">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
-        Add Account
+        {{ t('s.add_account') }}
       </button>
     </div>
     <div id="accounts-list"></div>
     <div id="no-accounts" style="text-align:center;padding:30px 0;color:var(--text-faint);font-size:.86rem;display:none">
-      No accounts configured. Click "Add Account" to get started.
+      {{ t('s.no_accounts') }}
     </div>
   </div>
 
@@ -1171,24 +1595,24 @@ _SETTINGS_HTML = r"""<!DOCTYPE html>
   <div class="bar-actions">
     <button class="btn btn-primary" id="save-btn" onclick="saveSettings()">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg>
-      Save &amp; Apply
+      {{ t('s.save') }}
     </button>
     <span id="status"></span>
   </div>
   <span class="bar-meta">
     Log: <code>{{ log_path }}</code><br>
-    <span id="dirty-indicator" class="dirty-indicator">Unsaved changes &nbsp;·&nbsp;</span>
-    Saving restarts monitoring. &nbsp;·&nbsp;
+    <span id="dirty-indicator" class="dirty-indicator">{{ t('s.unsaved') }} &nbsp;·&nbsp;</span>
+    {{ t('s.save_restarts') }} &nbsp;·&nbsp;
     v{{ version }} &nbsp;·&nbsp;
-    <a href="{{ releases_url }}" target="_blank" rel="noopener">Check for updates</a>
+    <a href="{{ releases_url }}" target="_blank" rel="noopener">{{ t('s.check_updates') }}</a>
   </span>
 </div>
 
 <template id="acct-tpl">
   <div class="acct-card">
     <div class="acct-header" onclick="toggleAcct(this)">
-      <span class="acct-health" title="No recent check"></span>
-      <span class="acct-name">New Account</span>
+      <span class="acct-health" title="{{ t('s.no_recent_check') }}"></span>
+      <span class="acct-name">{{ t('s.new_account') }}</span>
       <span class="acct-email"></span>
       <svg class="chevron open" width="16" height="16" viewBox="0 0 24 24" fill="none"
            stroke="currentColor" stroke-width="2.5">
@@ -1198,70 +1622,70 @@ _SETTINGS_HTML = r"""<!DOCTYPE html>
     <div class="acct-body open">
       <div class="form-grid">
         <div class="form-row">
-          <label>Account name</label>
-          <input type="text" name="nome" placeholder="e.g. Work Gmail" autocomplete="off" required>
+          <label>{{ t('s.account_name') }}</label>
+          <input type="text" name="nome" placeholder="{{ t('s.account_name_ph') }}" autocomplete="off" required>
         </div>
         <label class="form-row-checkbox span-2">
           <input type="checkbox" name="notify" checked>
-          <span>Enable notifications for this account</span>
+          <span>{{ t('s.notify_account') }}</span>
         </label>
         <label class="form-row-checkbox span-2">
           <input type="checkbox" name="notify_non_important" checked>
-          <span>Notify non-important emails</span>
+          <span>{{ t('s.notify_non_important') }}</span>
         </label>
         <div class="form-row">
-          <label>URL to open on notification</label>
+          <label>{{ t('s.url') }}</label>
           <input type="url" name="url" placeholder="https://mail.google.com" value="https://mail.google.com">
-          <span class="hint">Opened when clicking a toast notification.</span>
+          <span class="hint">{{ t('s.url_hint') }}</span>
         </div>
         <div class="form-row">
-          <label>Email address</label>
-          <input type="email" name="email" placeholder="you@example.com" autocomplete="off" required>
+          <label>{{ t('s.email') }}</label>
+          <input type="email" name="email" placeholder="{{ t('s.email_ph') }}" autocomplete="off" required>
         </div>
         <div class="form-row">
-          <label>Password / App Password</label>
+          <label>{{ t('s.password') }}</label>
           <div class="password-wrap">
             <input type="password" name="auth_value" placeholder="••••••••" autocomplete="new-password" required>
-            <button class="password-toggle" type="button" onclick="togglePassword(this)" title="Show password" aria-label="Show password">
+            <button class="password-toggle" type="button" onclick="togglePassword(this)" title="{{ t('s.show_password') }}" aria-label="{{ t('s.show_password') }}">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
             </button>
           </div>
         </div>
         <div class="form-row">
-          <label>IMAP server</label>
+          <label>{{ t('s.imap_server') }}</label>
           <input type="text" name="imap_server" placeholder="imap.gmail.com" value="imap.gmail.com" required>
         </div>
         <div class="form-row">
-          <label>IMAP port</label>
+          <label>{{ t('s.imap_port') }}</label>
           <input type="number" name="imap_port" value="993" min="1" max="65535" required>
         </div>
         <label class="form-row-checkbox span-2">
           <input type="checkbox" name="verify_ssl" checked>
-          <span>Verify SSL certificate (uncheck only for a trusted internal server with a self-signed certificate)</span>
+          <span>{{ t('s.verify_ssl') }}</span>
         </label>
         <div class="form-row span-2">
-          <label>Blacklist</label>
+          <label>{{ t('s.blacklist') }}</label>
           <textarea name="black_list" placeholder="noreply@spam.com&#10;ads@newsletter.com"></textarea>
-          <span class="hint">One sender per line. Matching emails are moved to trash.</span>
+          <span class="hint">{{ t('s.blacklist_hint') }}</span>
         </div>
         <div class="form-row span-2">
-          <label>Whitelist</label>
+          <label>{{ t('s.whitelist') }}</label>
           <textarea name="white_list" placeholder="boss@company.com&#10;client@partner.com"></textarea>
-          <span class="hint">One sender per line. If set, only these senders trigger notifications.</span>
+          <span class="hint">{{ t('s.whitelist_hint') }}</span>
         </div>
         <div class="form-row span-2">
-          <label style="color:var(--accent-soft)">Importants</label>
+          <label style="color:var(--accent-soft)">{{ t('s.importants') }}</label>
           <textarea name="important_list" placeholder="ceo@company.com&#10;@vip-domain.com" style="border-color:var(--accent-line)"></textarea>
-          <span class="hint">One sender per line. These always trigger notifications and the email is <strong>left unread</strong> until you read it manually.</span>
+          <span class="hint">{{ t('s.importants_hint')|safe }}</span>
         </div>
       </div>
       <div class="acct-footer">
         <span class="connection-status"></span>
         <div class="acct-footer-actions">
-          <button class="btn btn-outline btn-sm" onclick="testConnection(this)">Test connection</button>
+          <button class="btn btn-outline btn-sm" onclick="testConnection(this)">{{ t('s.test_connection') }}</button>
           <button class="btn btn-ghost-danger btn-sm" onclick="removeAcct(this)">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0-1 14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2L4 6"/></svg>
-            Remove
+            {{ t('s.remove') }}
           </button>
         </div>
       </div>
@@ -1270,6 +1694,7 @@ _SETTINGS_HTML = r"""<!DOCTYPE html>
 </template>
 
 <script>
+""" + _I18N_JS + r"""
 let configLoaded = false;
 let isDirty = false;
 
@@ -1296,7 +1721,7 @@ function toggleAcct(header) {
 }
 
 function updateHeader(card) {
-  const nome  = card.querySelector('[name=nome]').value  || 'New Account';
+  const nome  = card.querySelector('[name=nome]').value  || tr('s.new_account');
   const email = card.querySelector('[name=email]').value || '';
   card.querySelector('.acct-name').textContent  = nome;
   card.querySelector('.acct-email').textContent = email;
@@ -1313,7 +1738,7 @@ function syncEmpty() {
   const empty = document.getElementById('no-accounts');
   const has   = document.querySelectorAll('.acct-card').length > 0;
   empty.style.display = has ? 'none' : 'block';
-  document.getElementById('account-count').textContent = `${document.querySelectorAll('.acct-card').length} configured`;
+  document.getElementById('account-count').textContent = tr('s.n_configured', {n: document.querySelectorAll('.acct-card').length});
 }
 
 function appendCard(acct) {
@@ -1349,8 +1774,8 @@ function addAccount() {
 }
 
 function removeAcct(btn) {
-  const name = btn.closest('.acct-card').querySelector('[name=nome]').value || 'this account';
-  if (!confirm(`Remove ${name} from EmailManager?`)) return;
+  const name = btn.closest('.acct-card').querySelector('[name=nome]').value || tr('s.this_account');
+  if (!confirm(tr('s.confirm_remove', {name}))) return;
   btn.closest('.acct-card').remove();
   syncEmpty();
   setDirty();
@@ -1360,7 +1785,7 @@ function togglePassword(btn) {
   const input = btn.previousElementSibling;
   const show = input.type === 'password';
   input.type = show ? 'text' : 'password';
-  btn.title = show ? 'Hide password' : 'Show password';
+  btn.title = show ? tr('s.hide_password') : tr('s.show_password');
   btn.setAttribute('aria-label', btn.title);
 }
 
@@ -1393,7 +1818,7 @@ async function loadConfig() {
     configLoaded = true;
     setDirty(false);
   } catch {
-    showStatus('Could not load settings.', 'err', false);
+    showStatus(tr('s.load_failed'), 'err', false);
   }
 }
 
@@ -1411,7 +1836,7 @@ function validateSettings() {
   }
   const names = Array.from(document.querySelectorAll('[name=nome]')).map(el => el.value.trim().toLowerCase());
   if (new Set(names).size !== names.length) {
-    showStatus('Account names must be unique.', 'err');
+    showStatus(tr('s.names_unique'), 'err');
     return false;
   }
   return true;
@@ -1424,18 +1849,18 @@ async function testConnection(btn) {
   if (required) { required.reportValidity(); required.focus(); return; }
   const original = btn.textContent;
   btn.disabled = true;
-  btn.textContent = 'Testing…';
+  btn.textContent = tr('s.testing');
   status.className = 'connection-status';
-  status.textContent = 'Connecting securely to the IMAP server…';
+  status.textContent = tr('s.connecting');
   try {
     const res = await fetch('/api/test-connection', {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({account: readCard(card)}),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Connection failed.');
+    if (!res.ok) throw new Error(data.error || tr('s.connection_failed'));
     status.className = 'connection-status ok';
-    status.textContent = `✓ Connected · ${data.folders} folder(s) found`;
+    status.textContent = tr('s.connected', {n: data.folders});
   } catch (error) {
     status.className = 'connection-status err';
     status.textContent = `✗ ${error.message}`;
@@ -1446,10 +1871,10 @@ async function testConnection(btn) {
 }
 
 function formatCheckTime(value) {
-  if (!value) return 'Not yet';
+  if (!value) return tr('s.not_yet');
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString([], {month:'short', day:'2-digit', hour:'2-digit', minute:'2-digit'});
+  return date.toLocaleString(LOCALE, {month:'short', day:'2-digit', hour:'2-digit', minute:'2-digit'});
 }
 
 async function loadRuntimeStatus() {
@@ -1458,13 +1883,13 @@ async function loadRuntimeStatus() {
     const state = await res.json();
     const running = !!state.monitoring;
     const notifications = !!state.notifications_enabled;
-    document.getElementById('monitor-value').textContent = running ? 'Active' : 'Stopped';
+    document.getElementById('monitor-value').textContent = running ? tr('s.active') : tr('s.stopped');
     document.getElementById('monitor-dot').className = `status-dot ${running ? 'ok' : 'error'}`;
-    document.getElementById('notification-value').textContent = notifications ? 'Enabled' : 'Muted';
+    document.getElementById('notification-value').textContent = notifications ? tr('s.enabled') : tr('s.muted');
     document.getElementById('notification-dot').className = `status-dot ${notifications ? 'ok' : 'error'}`;
-    document.getElementById('notifications-btn').textContent = notifications ? 'Mute notifications' : 'Enable notifications';
+    document.getElementById('notifications-btn').textContent = notifications ? tr('s.mute_notifications') : tr('s.enable_notifications');
     const monitorBtn = document.getElementById('monitor-btn');
-    monitorBtn.textContent = running ? 'Stop' : 'Start';
+    monitorBtn.textContent = running ? tr('action.stop') : tr('action.start');
     monitorBtn.onclick = () => monitorAction(running ? 'stop' : 'start');
     document.getElementById('last-cycle').textContent = formatCheckTime(state.last_cycle_at);
     document.getElementById('cycle-dot').className = `status-dot ${state.last_cycle_at ? 'ok' : ''}`;
@@ -1475,24 +1900,24 @@ async function loadRuntimeStatus() {
       const dot = card.querySelector('.acct-health');
       dot.className = `acct-health ${accountState?.status || ''}`;
       dot.title = accountState
-        ? `${accountState.status === 'ok' ? 'Healthy' : accountState.status} · ${formatCheckTime(accountState.checked_at)}${accountState.error ? ' · ' + accountState.error : ''}`
-        : 'No recent check';
+        ? `${tr('s.status_' + accountState.status)} · ${formatCheckTime(accountState.checked_at)}${accountState.error ? ' · ' + accountState.error : ''}`
+        : tr('s.no_recent_check');
     });
   } catch {
-    document.getElementById('monitor-value').textContent = 'Unavailable';
+    document.getElementById('monitor-value').textContent = tr('s.unavailable');
     document.getElementById('monitor-dot').className = 'status-dot error';
   }
 }
 
 async function monitorAction(action) {
-  showStatus(`${action === 'toggle_notifications' ? 'Updating notifications' : 'Updating monitoring'}…`, 'info', false);
+  showStatus(action === 'toggle_notifications' ? tr('s.updating_notifications') : tr('s.updating_monitoring'), 'info', false);
   try {
     const res = await fetch('/api/monitoring', {
       method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({action}),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Action failed.');
-    showStatus('✓ Updated.', 'ok');
+    if (!res.ok) throw new Error(data.error || tr('s.action_failed'));
+    showStatus(tr('s.updated'), 'ok');
     setTimeout(loadRuntimeStatus, action === 'restart' ? 500 : 100);
   } catch (error) {
     showStatus(`✗ ${error.message}`, 'err');
@@ -1505,12 +1930,13 @@ async function saveSettings() {
     interval: parseInt(document.getElementById('interval').value) || 30,
     notify_max_age_days: parseInt(document.getElementById('notify_max_age_days').value) || 0,
     start_with_windows: document.getElementById('start_with_windows').checked,
+    language: document.getElementById('language').value,
     accounts: Array.from(document.querySelectorAll('.acct-card')).map(readCard),
   };
 
   const saveBtn = document.getElementById('save-btn');
   saveBtn.disabled = true;
-  showStatus('Saving settings…', 'info', false);
+  showStatus(tr('s.saving'), 'info', false);
 
   try {
     const res  = await fetch('/api/config', {
@@ -1521,13 +1947,14 @@ async function saveSettings() {
     const data = await res.json();
     if (res.ok) {
       setDirty(false);
-      showStatus('✓ Saved — monitoring restarted.', 'ok');
+      if (data.language && data.language !== PAGE_LANG) { location.reload(); return; }
+      showStatus(tr('s.saved'), 'ok');
       setTimeout(loadRuntimeStatus, 600);
     } else {
-      showStatus('✗ ' + (data.error || 'Unknown error'), 'err');
+      showStatus('✗ ' + (data.error || tr('ui.unknown_error')), 'err');
     }
   } catch {
-    showStatus('✗ Could not reach the app.', 'err');
+    showStatus('✗ ' + tr('ui.unreachable'), 'err');
   } finally {
     saveBtn.disabled = false;
   }
@@ -1553,11 +1980,11 @@ document.addEventListener('keydown', event => {
 
 # ── Cleanup page ───────────────────────────────────────────────────────────────
 _CLEANUP_HTML = r"""<!DOCTYPE html>
-<html lang="en">
+<html lang="{{ lang }}">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>EmailManager — Cleanup</title>
+<title>EmailManager — {{ t('nav.cleanup') }}</title>
 <link rel="icon" type="image/x-icon" href="/favicon.ico">
 <style>
 """ + _BASE_CSS + r"""
@@ -1590,8 +2017,8 @@ _CLEANUP_HTML = r"""<!DOCTYPE html>
 <div class="topbar">
   <div class="brand">""" + _BRAND_SVG + r"""<h1>EmailManager</h1></div>
   <nav class="topnav">
-    <a href="/" class="topnav-link">Settings</a>
-    <a href="/cleanup" class="topnav-link active">Cleanup</a>
+    <a href="/" class="topnav-link">{{ t('nav.settings') }}</a>
+    <a href="/cleanup" class="topnav-link active">{{ t('nav.cleanup') }}</a>
   </nav>
 </div>
 
@@ -1599,40 +2026,40 @@ _CLEANUP_HTML = r"""<!DOCTYPE html>
 
   <section class="page-heading">
     <div>
-      <div class="eyebrow">Mailbox cleanup</div>
-      <h2>Find the noise. Remove it safely.</h2>
-      <p>Search a real IMAP folder, review the exact matches, and only then permanently remove the selected batch.</p>
+      <div class="eyebrow">{{ t('c.eyebrow') }}</div>
+      <h2>{{ t('c.headline') }}</h2>
+      <p>{{ t('c.intro') }}</p>
     </div>
   </section>
 
   <div class="card">
-    <div class="card-title"><span class="title-lead"><span class="title-bar"></span>Target</span></div>
+    <div class="card-title"><span class="title-lead"><span class="title-bar"></span>{{ t('c.target') }}</span></div>
     <div class="form-grid">
       <div class="form-row">
-        <label for="account">Account</label>
-        <select id="account"><option value="">— select account —</option></select>
+        <label for="account">{{ t('c.account') }}</label>
+        <select id="account"><option value="">{{ t('c.select_account') }}</option></select>
       </div>
       <div class="form-row">
-        <label for="folder">Folder</label>
+        <label for="folder">{{ t('c.folder') }}</label>
         <select id="folder"><option value="INBOX">INBOX</option></select>
-        <span class="hint" id="folder-hint">Select an account to load its real folder list.</span>
+        <span class="hint" id="folder-hint">{{ t('c.folder_hint') }}</span>
       </div>
     </div>
   </div>
 
   <div class="card">
-    <div class="card-title"><span class="title-lead"><span class="title-bar"></span>Filters</span> <span class="title-note">— at least one required, combined with AND</span></div>
+    <div class="card-title"><span class="title-lead"><span class="title-bar"></span>{{ t('c.filters') }}</span> <span class="title-note">{{ t('c.filters_note') }}</span></div>
     <div class="form-grid">
       <div class="form-row span-2">
-        <label for="sender">Sender (partial or full)</label>
-        <input type="text" id="sender" placeholder="e.g.  spam@example.com  or  @newsletter.com  or  marketing">
+        <label for="sender">{{ t('c.sender') }}</label>
+        <input type="text" id="sender" placeholder="{{ t('c.sender_ph') }}">
       </div>
       <div class="form-row">
-        <label for="date_from">Received from</label>
+        <label for="date_from">{{ t('c.date_from') }}</label>
         <input type="date" id="date_from">
       </div>
       <div class="form-row">
-        <label for="date_to">Received up to</label>
+        <label for="date_to">{{ t('c.date_to') }}</label>
         <input type="date" id="date_to">
       </div>
     </div>
@@ -1640,15 +2067,15 @@ _CLEANUP_HTML = r"""<!DOCTYPE html>
 
   <div id="results-card" class="card" style="display:none">
     <div class="card-title">
-      <span class="title-lead"><span class="title-bar"></span>Results&nbsp;&nbsp;<span class="badge" id="results-count">0</span></span>
+      <span class="title-lead"><span class="title-bar"></span>{{ t('c.results') }}&nbsp;&nbsp;<span class="badge" id="results-count">0</span></span>
       <span class="title-note" id="preview-note"></span>
     </div>
     <div id="warn-box" class="warn-box">
-      ⚠ Deletion is permanent and cannot be undone.
+      {{ t('c.warning') }}
     </div>
     <div class="results-wrap">
       <table>
-        <thead><tr><th>From</th><th>Subject</th><th>Date</th></tr></thead>
+        <thead><tr><th>{{ t('c.col_from') }}</th><th>{{ t('c.col_subject') }}</th><th>{{ t('c.col_date') }}</th></tr></thead>
         <tbody id="results-body"></tbody>
       </table>
     </div>
@@ -1660,17 +2087,18 @@ _CLEANUP_HTML = r"""<!DOCTYPE html>
   <div class="bar-actions">
     <button class="btn btn-outline" id="preview-btn" onclick="doPreview()">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-      Preview
+      {{ t('c.preview') }}
     </button>
     <button class="btn btn-danger" id="delete-btn" style="display:none" onclick="doDelete()">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0-1 14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2L4 6"/></svg>
-      Delete <span id="delete-count">0</span> emails permanently
+      {{ t('c.delete_pre') }} <span id="delete-count">0</span> {{ t('c.delete_post') }}
     </button>
     <span id="status"></span>
   </div>
 </div>
 
 <script>
+""" + _I18N_JS + r"""
 let totalFound = 0;
 let previewSignature = '';
 
@@ -1692,8 +2120,8 @@ async function loadFolders() {
   const sel  = document.getElementById('folder');
   const hint = document.getElementById('folder-hint');
   sel.innerHTML = '<option value="INBOX">INBOX</option>';
-  if (!acct) { hint.textContent = 'Select an account to load its real folder list.'; return; }
-  hint.textContent = 'Loading folders…';
+  if (!acct) { hint.textContent = tr('c.folder_hint'); return; }
+  hint.textContent = tr('c.loading_folders');
   try {
     const res  = await fetch('/api/cleanup/folders', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -1708,9 +2136,9 @@ async function loadFolders() {
       if (f.toUpperCase() === 'INBOX') o.selected = true;
       sel.appendChild(o);
     });
-    hint.textContent = `${data.folders.length} folder(s) found.`;
+    hint.textContent = tr('c.folders_found', {n: data.folders.length});
   } catch (e) {
-    hint.textContent = 'Could not load folders.';
+    hint.textContent = tr('c.folders_failed');
   }
 }
 
@@ -1739,19 +2167,19 @@ function invalidatePreview() {
   totalFound = 0;
   document.getElementById('results-card').style.display = 'none';
   document.getElementById('delete-btn').style.display = 'none';
-  setStatus('Filters changed — run Preview again.', 'info');
+  setStatus(tr('c.filters_changed'), 'info');
 }
 
 async function doPreview() {
   const p = payload();
-  if (!p.account) { setStatus('Select an account first.', 'err'); return; }
-  if (!p.sender && !p.date_from && !p.date_to) { setStatus('Set at least one filter.', 'err'); return; }
+  if (!p.account) { setStatus(tr('c.select_account_first'), 'err'); return; }
+  if (!p.sender && !p.date_from && !p.date_to) { setStatus(tr('err.filter_required'), 'err'); return; }
   if (p.date_from && p.date_to && p.date_from > p.date_to) {
-    setStatus('The start date cannot be after the end date.', 'err');
+    setStatus(tr('err.date_order'), 'err');
     return;
   }
 
-  setStatus('Searching…', 'info');
+  setStatus(tr('c.searching'), 'info');
   document.getElementById('preview-btn').disabled = true;
   document.getElementById('delete-btn').style.display = 'none';
   document.getElementById('results-card').style.display = 'none';
@@ -1761,7 +2189,7 @@ async function doPreview() {
       method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(p),
     });
     const data = await res.json();
-    if (!res.ok) { setStatus(data.error || 'Error', 'err'); return; }
+    if (!res.ok) { setStatus(data.error || tr('ui.error'), 'err'); return; }
 
     totalFound = data.total;
     previewSignature = JSON.stringify(p);
@@ -1769,7 +2197,7 @@ async function doPreview() {
 
     document.getElementById('results-count').textContent = data.total;
     document.getElementById('preview-note').textContent =
-      data.total > 200 ? `(showing first 200 of ${data.total})` : '';
+      data.total > 200 ? tr('c.showing_first', {total: data.total}) : '';
 
     const tbody = document.getElementById('results-body');
     tbody.innerHTML = '';
@@ -1786,7 +2214,7 @@ async function doPreview() {
     document.getElementById('delete-count').textContent = data.total;
     delBtn.style.display = data.total > 0 ? 'inline-flex' : 'none';
   } catch (e) {
-    setStatus('Could not reach the app.', 'err');
+    setStatus(tr('ui.unreachable'), 'err');
   } finally {
     document.getElementById('preview-btn').disabled = false;
   }
@@ -1794,12 +2222,12 @@ async function doPreview() {
 
 async function doDelete() {
   if (!previewSignature || JSON.stringify(payload()) !== previewSignature) {
-    setStatus('Filters changed — run Preview again.', 'err');
+    setStatus(tr('c.filters_changed'), 'err');
     return;
   }
-  if (!confirm(`Permanently delete ${totalFound} email(s)?\n\nThis cannot be undone.`)) return;
+  if (!confirm(tr('c.confirm_delete', {n: totalFound}))) return;
 
-  setStatus('Deleting…', 'info');
+  setStatus(tr('c.deleting'), 'info');
   document.getElementById('delete-btn').disabled = true;
 
   try {
@@ -1808,15 +2236,15 @@ async function doDelete() {
       body: JSON.stringify({...payload(), expected_count: totalFound}),
     });
     const data = await res.json();
-    if (!res.ok) { setStatus(data.error || 'Error', 'err'); return; }
+    if (!res.ok) { setStatus(data.error || tr('ui.error'), 'err'); return; }
 
-    setStatus(`✓ ${data.deleted} email(s) deleted.`, 'ok');
+    setStatus(tr('c.deleted', {n: data.deleted}), 'ok');
     document.getElementById('results-card').style.display = 'none';
     document.getElementById('delete-btn').style.display = 'none';
     totalFound = 0;
     previewSignature = '';
   } catch (e) {
-    setStatus('Could not reach the app.', 'err');
+    setStatus(tr('ui.unreachable'), 'err');
   } finally {
     document.getElementById('delete-btn').disabled = false;
   }
@@ -1835,9 +2263,15 @@ loadAccounts();
 def favicon():
     return send_file(os.path.join(BASE_DIR, 'app.ico'), mimetype='image/vnd.microsoft.icon')
 
+def _render_page(template: str, **context: Any) -> str:
+    return render_template_string(
+        template, t=t, lang=_language, strings=STRINGS[_language],
+        js_locale=_JS_LOCALES.get(_language, 'en-US'), **context,
+    )
+
 @web_app.route('/')
 def index():
-    return render_template_string(_SETTINGS_HTML, log_path=LOG_PATH, version=APP_VERSION, releases_url=RELEASES_URL)
+    return _render_page(_SETTINGS_HTML, log_path=LOG_PATH, version=APP_VERSION, releases_url=RELEASES_URL)
 
 @web_app.route('/api/config', methods=['GET'])
 def api_get_config():
@@ -1847,17 +2281,23 @@ def api_get_config():
 def api_save_config():
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
-        return jsonify({'error': 'Invalid JSON'}), 400
+        return jsonify({'error': t('err.invalid_json')}), 400
     errors = _validate_config(data)
     if errors:
         return jsonify({'error': errors[0], 'errors': errors}), 400
     try:
+        # The language is per-user and lives in the registry, not in data.json.
+        language = _normalize_language(data.pop('language', None))
+        if language and language != _language:
+            save_language_setting(language)
+            set_language(language)
+            _logger.info('Language changed to %s', language)
         if 'notifications_enabled' not in data:
             data['notifications_enabled'] = read_config().get('notifications_enabled', True)
         write_config(data)
         set_start_with_windows(bool(data.get('start_with_windows', False)))
         threading.Thread(target=_restart, daemon=True).start()
-        return jsonify({'ok': True})
+        return jsonify({'ok': True, 'language': _language})
     except Exception as exc:
         return jsonify({'error': str(exc)}), 500
 
@@ -1871,7 +2311,7 @@ def api_monitoring():
     body = request.get_json(silent=True) or {}
     action = body.get('action', '')
     if action not in {'start', 'stop', 'restart', 'toggle_notifications'}:
-        return jsonify({'error': 'Invalid action.'}), 400
+        return jsonify({'error': t('err.invalid_action')}), 400
 
     try:
         if action == 'start':
@@ -1897,12 +2337,12 @@ def api_toast_action():
     action = body.get('action', '')
     token = str(body.get('token', ''))
     if action != 'read' or not token:
-        return jsonify({'error': 'Invalid action.'}), 400
+        return jsonify({'error': t('err.invalid_action')}), 400
     try:
         ok, error = _mark_read_from_toast(token)
     except Exception as exc:
         _logger.exception('Mark-as-read from notification failed: %s', exc)
-        ok, error = False, f'Could not mark the email as read: {type(exc).__name__}: {exc}'
+        ok, error = False, t('err.mark_read_exc', error=f'{type(exc).__name__}: {exc}')
     if not ok:
         notify('EmailManager', error)
         return jsonify({'error': error}), 400
@@ -1913,7 +2353,7 @@ def api_test_connection():
     body = request.get_json(silent=True) or {}
     account = body.get('account')
     if not isinstance(account, dict):
-        return jsonify({'error': 'Invalid account data.'}), 400
+        return jsonify({'error': t('err.invalid_account_data')}), 400
     errors = _validate_config({'interval': 30, 'accounts': [account]})
     if errors:
         return jsonify({'error': errors[0]}), 400
@@ -1923,7 +2363,7 @@ def api_test_connection():
         conn = _imap_connect(account)
         status, _ = conn.select('INBOX', readonly=True)
         if status != 'OK':
-            raise RuntimeError('Connected, but INBOX could not be opened.')
+            raise RuntimeError(t('err.inbox_unavailable'))
         folders = _list_folders(conn)
         return jsonify({'ok': True, 'folders': len(folders)})
     except Exception as exc:
@@ -1938,7 +2378,7 @@ def api_test_connection():
 
 @web_app.route('/cleanup')
 def cleanup_page():
-    return render_template_string(_CLEANUP_HTML)
+    return _render_page(_CLEANUP_HTML)
 
 @web_app.route('/api/cleanup/folders', methods=['POST'])
 def api_cleanup_folders():
@@ -1948,7 +2388,7 @@ def api_cleanup_folders():
     config   = read_config()
     acct_cfg = next((a for a in config.get('accounts', []) if a['nome'] == acct_name), None)
     if not acct_cfg:
-        return jsonify({'error': 'Account not found.'}), 400
+        return jsonify({'error': t('err.account_not_found')}), 400
 
     try:
         conn    = _imap_connect(acct_cfg)
@@ -1975,7 +2415,7 @@ def api_cleanup_preview():
     config   = read_config()
     acct_cfg = next((a for a in config.get('accounts', []) if a['nome'] == acct_name), None)
     if not acct_cfg:
-        return jsonify({'error': 'Account not found.'}), 400
+        return jsonify({'error': t('err.account_not_found')}), 400
 
     try:
         criteria = _build_criteria(sender, date_from, date_to)
@@ -1984,7 +2424,7 @@ def api_cleanup_preview():
         status, _ = conn.select(_imap_folder(folder), readonly=True)
         if status != 'OK':
             conn.logout()
-            return jsonify({'error': f'Folder not found: {folder}'}), 400
+            return jsonify({'error': t('err.folder_not_found', folder=folder)}), 400
         _, data = conn.uid('search', None, criteria)
         uids    = data[0].split() if data[0] else []
         preview = _fetch_preview(conn, uids)
@@ -2012,7 +2452,7 @@ def api_cleanup_delete():
     config   = read_config()
     acct_cfg = next((a for a in config.get('accounts', []) if a['nome'] == acct_name), None)
     if not acct_cfg:
-        return jsonify({'error': 'Account not found.'}), 400
+        return jsonify({'error': t('err.account_not_found')}), 400
 
     try:
         criteria = _build_criteria(sender, date_from, date_to)
@@ -2020,14 +2460,14 @@ def api_cleanup_delete():
         status, _ = conn.select(_imap_folder(folder), readonly=False)
         if status != 'OK':
             conn.logout()
-            return jsonify({'error': f'Folder not found: {folder}'}), 400
+            return jsonify({'error': t('err.folder_not_found', folder=folder)}), 400
         _, data = conn.uid('search', None, criteria)
         uids    = data[0].split() if data[0] else []
 
         if not isinstance(expected_count, int) or expected_count != len(uids):
             conn.logout()
             return jsonify({
-                'error': 'Mailbox contents changed since the preview. Run Preview again before deleting.',
+                'error': t('err.mailbox_changed'),
                 'actual_count': len(uids),
             }), 409
 
@@ -2076,19 +2516,21 @@ if __name__ == '__main__':
         'EmailManager',
         Image.open(ICON_ACTIVE),
         menu=Menu(
+            # Labels are callables so a language change (set_language →
+            # update_menu) takes effect without restarting the app.
             MenuItem(
-                lambda item: f'Notifications: {"On" if _notifications_enabled else "Off"}',
+                lambda item: t('tray.notifications_on' if _notifications_enabled else 'tray.notifications_off'),
                 on_toggle_notifications,
             ),
-            MenuItem('Settings', on_settings),
-            MenuItem('Cleanup',  on_cleanup),
-            MenuItem('View Log', on_view_log),
+            MenuItem(lambda item: t('nav.settings'),   on_settings),
+            MenuItem(lambda item: t('nav.cleanup'),    on_cleanup),
+            MenuItem(lambda item: t('tray.view_log'),  on_view_log),
             Menu.SEPARATOR,
-            MenuItem('Start',    on_start),
-            MenuItem('Restart',  on_restart),
-            MenuItem('Stop',     on_stop),
+            MenuItem(lambda item: t('action.start'),   on_start),
+            MenuItem(lambda item: t('action.restart'), on_restart),
+            MenuItem(lambda item: t('action.stop'),    on_stop),
             Menu.SEPARATOR,
-            MenuItem('Exit',     on_exit),
+            MenuItem(lambda item: t('tray.exit'),      on_exit),
         ),
     )
 

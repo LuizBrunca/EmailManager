@@ -20,6 +20,7 @@ A lightweight Windows desktop app that monitors multiple IMAP email accounts and
 - **Global notifications toggle** — mute all toast notifications from the tray icon with one click, no need to open Settings
 - **Code detection** — emails whose body contains the word "code" or "código" show the full body inline in the notification (useful for OTP / auth codes)
 - **Configurable interval** — set polling frequency in the Settings UI
+- **English and Brazilian Portuguese** — the language is picked in the installer and can be changed any time under Settings → General
 - **Responsive web UI** — configure and control monitoring through a polished built-in dashboard; no manual file editing needed
 - **Portable** — compiles to a single `.exe` with no installer needed
 
@@ -97,6 +98,14 @@ Saving in the UI automatically restarts monitoring with the new settings.
 ### Global notifications toggle
 
 Right-click the tray icon → **Notifications: On/Off** mutes all toast notifications globally — including error/system messages like "Exiting…" or "Could not load config" — regardless of per-account settings. The label reflects the current state and toggling takes effect immediately, no restart needed. The setting persists to `data.json` and is honored on next launch.
+
+### Language
+
+EmailManager is available in English and Brazilian Portuguese (pt-BR). The installer asks for a language, and the app uses the same one for the Settings and Cleanup pages, the tray menu and the notifications. To change it later, pick another one under **Settings → General → Language** and click **Save & Apply**; the page reloads in the new language. Updating the app keeps the language chosen in Settings.
+
+The choice is stored per user in `HKCU\Software\EmailManager\Language`. If it is not set (e.g. when running from source), the Windows display language decides. The log file is always in English.
+
+To add a language, add a block to `STRINGS` in `emailmanager.py` with the same keys as `'en'`, and an entry for it in `_LANGUAGE_ALIASES`.
 
 ---
 

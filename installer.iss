@@ -1,5 +1,5 @@
 #define MyAppName "EmailManager"
-#define MyAppVersion "1.7.7"
+#define MyAppVersion "1.8.0"
 #define MyAppPublisher "Luiz Brunca"
 #define MyAppURL "https://github.com/LuizBrunca/EmailManager"
 #define MyAppExeName "emailmanager.exe"
@@ -22,6 +22,8 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+; The language picked here also becomes the app's language (see [Registry]).
+ShowLanguageDialog=yes
 CloseApplications=yes
 RestartApplications=yes
 
@@ -35,15 +37,23 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "dist\emailmanager.exe"; DestDir: "{app}"; Flags: ignoreversion
 
+[InstallDelete]
+; Up to 1.7.x the uninstall shortcut name was always English; it is now
+; translated, so drop the old one (it is recreated below if still English).
+Type: files; Name: "{group}\Uninstall {#MyAppName}.lnk"
+
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
-Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
+Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{userdesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Registry]
 ; The app registers this URI scheme itself at startup (used by the "Mark as read"
 ; button on notifications); this entry only makes sure uninstall removes it.
 Root: HKCU; Subkey: "Software\Classes\emailmanager-action"; Flags: uninsdeletekey dontcreatekey
+; App language: set from the installer language on a first install. An upgrade
+; keeps the existing value, so a language changed later in Settings survives it.
+Root: HKCU; Subkey: "Software\EmailManager"; ValueType: string; ValueName: "Language"; ValueData: "{language}"; Flags: createvalueifdoesntexist uninsdeletekey
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
