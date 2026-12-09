@@ -40,5 +40,10 @@ Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{userdesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
+[Registry]
+; The app registers this URI scheme itself at startup (used by the "Mark as read"
+; button on notifications); this entry only makes sure uninstall removes it.
+Root: HKCU; Subkey: "Software\Classes\emailmanager-action"; Flags: uninsdeletekey dontcreatekey
+
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent

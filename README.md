@@ -15,7 +15,7 @@ A lightweight Windows desktop app that monitors multiple IMAP email accounts and
 - **Connection testing** — validate IMAP credentials and server settings before saving an account
 - **Blacklist** — senders on the blacklist are automatically moved to trash and skipped
 - **Whitelist** — when set, only senders on the whitelist trigger notifications; all others are silently marked as read
-- **Importants** — senders on this list always trigger notifications and the email is **left unread** so alerts repeat every cycle until you read it manually
+- **Importants** — senders on this list always trigger notifications and the email is **left unread** so alerts repeat every cycle until you read it manually. The repeat alert replaces the previous toast instead of stacking a new one, the toast has a **Mark as read** button, and it disappears from the Action Center once the email is read anywhere
 - **Per-account notification toggles** — mute all notifications for an account, or just regular (non-important) mail, independently per account
 - **Global notifications toggle** — mute all toast notifications from the tray icon with one click, no need to open Settings
 - **Code detection** — emails whose body contains the word "code" or "código" show the full body inline in the notification (useful for OTP / auth codes)

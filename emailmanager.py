@@ -3,7 +3,7 @@ from __future__ import annotations
 from ezmail import EzReader, EzMail  # type: ignore
 from subprocess import run, STARTUPINFO, STARTF_USESHOWWINDOW, CREATE_NO_WINDOW
 from typing import Any
-import threading, sys, os, webbrowser, json, logging, imaplib, ssl, winreg
+import threading, sys, os, webbrowser, json, logging, imaplib, ssl, winreg, hashlib, secrets
 from logging.handlers import RotatingFileHandler
 from datetime import datetime as _dt, timedelta as _timedelta
 import email as _email_mod
@@ -342,24 +342,41 @@ _NOTIFY_MAX_MESSAGE = 1000
 def _truncate(value: str, limit: int) -> str:
     return value if len(value) <= limit else value[:limit - 1] + '…'
 
-def notify(title: str, message: str, url: str = '') -> None:
+_TOAST_APP_ID = 'EmailManager'
+_TOAST_GROUP_IMPORTANT = 'important'
+
+def notify(
+    title: str, message: str, url: str = '',
+    tag: str = '', group: str = '', mark_read_uri: str = '',
+) -> None:
+    """Show a toast. A toast with the same tag+group as one already shown
+    replaces it (it pops up again, but the Action Center keeps a single
+    entry) instead of piling up a new one every cycle."""
     if not _notifications_enabled:
         return
     try:
         _show_toast(
             _truncate(title, _NOTIFY_MAX_TITLE),
             _truncate(message, _NOTIFY_MAX_MESSAGE),
-            url,
+            url, tag, group, mark_read_uri,
         )
     except Exception:
         # A failed toast must never abort email processing — otherwise the
         # email is left unread and the same failure repeats every cycle.
         _logger.exception('Could not show notification: %s', _truncate(title, 100))
 
-def _show_toast(title: str, message: str, url: str) -> None:
+def _run_powershell(ps: str) -> None:
+    si = STARTUPINFO()
+    si.dwFlags |= STARTF_USESHOWWINDOW
+    run(
+        ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps],
+        startupinfo=si,
+        creationflags=CREATE_NO_WINDOW,
+    )
+
+def _show_toast(title: str, message: str, url: str, tag: str = '', group: str = '', mark_read_uri: str = '') -> None:
     t = _ps_escape(title)
     m = _ps_escape(message)
-    u = _ps_escape(url)
 
     ps = f"""
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] > $null
@@ -369,28 +386,161 @@ $texts = $xml.GetElementsByTagName('text')
 $texts.Item(0).AppendChild($xml.CreateTextNode('{t}')) > $null
 $texts.Item(1).AppendChild($xml.CreateTextNode('{m}')) > $null
 """
+    buttons = []
     if url:
-        ps += f"""
-$actions = $xml.CreateElement('actions')
-$action  = $xml.CreateElement('action')
-$action.SetAttribute('content', 'Open email')
-$action.SetAttribute('arguments', '{u}')
+        buttons.append(('Open email', url))
+    if mark_read_uri:
+        buttons.append(('Mark as read', mark_read_uri))
+    if buttons:
+        ps += "$actions = $xml.CreateElement('actions')\n"
+        for label, uri in buttons:
+            ps += f"""
+$action = $xml.CreateElement('action')
+$action.SetAttribute('content', '{_ps_escape(label)}')
+$action.SetAttribute('arguments', '{_ps_escape(uri)}')
 $action.SetAttribute('activationType', 'protocol')
 $actions.AppendChild($action) > $null
-$xml.DocumentElement.AppendChild($actions) > $null
 """
-    ps += """
-$toast    = [Windows.UI.Notifications.ToastNotification]::new($xml)
-$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('EmailManager')
+        ps += "$xml.DocumentElement.AppendChild($actions) > $null\n"
+    ps += "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)\n"
+    if tag:
+        ps += f"$toast.Tag = '{_ps_escape(tag)}'\n"
+    if group:
+        ps += f"$toast.Group = '{_ps_escape(group)}'\n"
+    ps += f"""
+$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{_TOAST_APP_ID}')
 $notifier.Show($toast)
 """
-    si = STARTUPINFO()
-    si.dwFlags |= STARTF_USESHOWWINDOW
-    run(
-        ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps],
-        startupinfo=si,
-        creationflags=CREATE_NO_WINDOW,
+    _run_powershell(ps)
+
+def _remove_toasts(tags: list[str], group: str) -> None:
+    """Take toasts out of the Action Center (e.g. the email was read elsewhere)."""
+    if not tags:
+        return
+    lines = [
+        '[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime] > $null',
+        '$history = [Windows.UI.Notifications.ToastNotificationManager]::History',
+    ]
+    for tag in tags:
+        lines.append(
+            f"try {{ $history.Remove('{_ps_escape(tag)}', '{_ps_escape(group)}', '{_TOAST_APP_ID}') }} catch {{}}"
+        )
+    try:
+        _run_powershell('\n'.join(lines))
+    except Exception:
+        _logger.exception('Could not remove %d toast(s) from the Action Center', len(tags))
+
+# ── Important-email toasts: replace in place + "Mark as read" button ─────────
+# Each important email gets a stable toast tag (account + UID), so the repeat
+# alert every cycle replaces the previous toast instead of stacking a new one.
+#
+# The "Mark as read" button launches a custom URI scheme registered under
+# HKCU\Software\Classes. Windows runs this exe with --toast-action <uri>; that
+# short-lived process forwards the click to the running instance over the
+# local Flask port and exits. The URI carries only a random token (valid for
+# this process's lifetime), never the account or UID, so a web page poking at
+# 127.0.0.1 can't mark arbitrary mail as read.
+_TOAST_SCHEME = 'emailmanager-action'
+_toast_lock = threading.Lock()
+_toast_tokens: dict[tuple[str, str], str] = {}       # (account, uid) -> token
+_toast_targets: dict[str, tuple[str, str]] = {}      # token -> (account, uid)
+_shown_important: dict[str, set[str]] = {}           # account -> UIDs with a toast up
+_marked_read: set[tuple[str, str]] = set()           # read via toast, don't re-alert
+
+def _toast_tag(account: str, uid: str) -> str:
+    # Tags are capped at 16 chars on older Windows 10 builds.
+    return hashlib.sha1(f'{account}\0{uid}'.encode('utf-8')).hexdigest()[:16]
+
+def _toast_token(account: str, uid: str) -> str:
+    with _toast_lock:
+        token = _toast_tokens.get((account, uid))
+        if token is None:
+            token = secrets.token_urlsafe(16)
+            _toast_tokens[(account, uid)] = token
+            _toast_targets[token] = (account, uid)
+        return token
+
+def _forget_toast(account: str, uid: str) -> None:
+    with _toast_lock:
+        token = _toast_tokens.pop((account, uid), None)
+        if token:
+            _toast_targets.pop(token, None)
+
+def _sync_important_toasts(account: str, current_uids: set[str]) -> None:
+    """Drop toasts for important emails that are no longer unread."""
+    with _toast_lock:
+        previous = _shown_important.get(account, set())
+        _shown_important[account] = set(current_uids)
+        stale = previous - current_uids
+        for item in [k for k in _marked_read if k[0] == account and k[1] not in current_uids]:
+            _marked_read.discard(item)
+    for uid in stale:
+        _forget_toast(account, uid)
+    if stale:
+        _logger.info('[%s] %d important email(s) no longer unread — clearing their toast(s)', account, len(stale))
+        _remove_toasts([_toast_tag(account, uid) for uid in stale], _TOAST_GROUP_IMPORTANT)
+
+def _mark_read_from_toast(token: str) -> tuple[bool, str]:
+    with _toast_lock:
+        target = _toast_targets.get(token)
+    if not target:
+        return False, 'This notification has expired. It will be shown again on the next check.'
+    account, uid = target
+
+    config = read_config()
+    acct_cfg = next((a for a in config.get('accounts', []) if a.get('nome') == account), None)
+    if not acct_cfg:
+        return False, f'Account not found: {account}'
+
+    with EzReader(acct_cfg['imap'], acct_cfg['account']) as r:
+        ok = r.mark_as_read(EzMail(uid=uid, sender='', subject='', body=''))
+    if not ok:
+        return False, f'Could not mark the email as read on {account}.'
+
+    with _toast_lock:
+        _marked_read.add((account, uid))
+        _shown_important.get(account, set()).discard(uid)
+    _forget_toast(account, uid)
+    _remove_toasts([_toast_tag(account, uid)], _TOAST_GROUP_IMPORTANT)
+    _logger.info('[%s] Marked as read from notification (UID %s)', account, uid)
+    return True, ''
+
+def register_toast_protocol() -> None:
+    """(Re)register the emailmanager-action: URI scheme for the current exe."""
+    if IS_FROZEN:
+        command = f'"{sys.executable}" --toast-action "%1"'
+    else:
+        pythonw = os.path.join(os.path.dirname(sys.executable), 'pythonw.exe')
+        interpreter = pythonw if os.path.exists(pythonw) else sys.executable
+        command = f'"{interpreter}" "{os.path.abspath(__file__)}" --toast-action "%1"'
+    base = rf'Software\Classes\{_TOAST_SCHEME}'
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, base) as key:
+            winreg.SetValueEx(key, '', 0, winreg.REG_SZ, 'URL:EmailManager notification action')
+            winreg.SetValueEx(key, 'URL Protocol', 0, winreg.REG_SZ, '')
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, base + r'\shell\open\command') as key:
+            winreg.SetValueEx(key, '', 0, winreg.REG_SZ, command)
+    except OSError:
+        _logger.exception('Could not register the %s: URI scheme', _TOAST_SCHEME)
+
+def _handle_toast_action_cli(uri: str) -> None:
+    """Entry point of the short-lived process Windows launches for a toast button."""
+    import urllib.request, urllib.error
+    # uri looks like "emailmanager-action:read/<token>" (possibly with a trailing slash)
+    payload = uri.split(':', 1)[1] if ':' in uri else uri
+    action, _, token = payload.strip('/').partition('/')
+    body = json.dumps({'action': action, 'token': token.strip('/')}).encode('utf-8')
+    req = urllib.request.Request(
+        f'http://127.0.0.1:{FLASK_PORT}/api/toast-action', data=body,
+        headers={'Content-Type': 'application/json'}, method='POST',
     )
+    try:
+        urllib.request.urlopen(req, timeout=60).read()
+    except urllib.error.HTTPError:
+        pass  # the running instance already reported the problem with a toast
+    except Exception as exc:
+        _logger.warning('Toast action %r could not reach the running instance: %s', action, exc)
+        _show_toast('EmailManager', 'EmailManager is not running, so the email was not marked as read.', '')
 
 def _within_notify_window(date: _dt | None, max_age_days: int) -> bool:
     """True if the email is recent enough to warrant a notification.
@@ -420,6 +570,7 @@ def process_account(
         'error': None,
     }
     _logger.debug('Checking account: %s', name)
+    important_uids: set[str] = set()
     try:
         with reader as r:
             emails: list[EzMail] = r.fetch_unread()
@@ -437,13 +588,25 @@ def process_account(
                     continue
 
                 if any(i in sender for i in important_list):
+                    uid = str(email.uid)
+                    with _toast_lock:
+                        already_marked = (name, uid) in _marked_read
+                    if already_marked:
+                        # Marked read from the toast while this cycle was fetching.
+                        important_uids.add(uid)
+                        continue
                     message = f'From: {sender}\nSubject: {email.subject}'
                     body = email.body.lower()
                     if ' code ' in body or ' código ' in body:
                         message += f'\nBody: {email.body.replace(chr(10), " ")}'
                     if notify_enabled and recent:
                         _logger.info('[%s] IMPORTANT — notifying (left unread): %s', name, sender)
-                        notify(f'New email — {name}', message, url)
+                        important_uids.add(uid)
+                        notify(
+                            f'New email — {name}', message, url,
+                            tag=_toast_tag(name, uid), group=_TOAST_GROUP_IMPORTANT,
+                            mark_read_uri=f'{_TOAST_SCHEME}:read/{_toast_token(name, uid)}',
+                        )
                         result['notified'] += 1
                     else:
                         _logger.info('[%s] IMPORTANT — notification suppressed, left unread: %s', name, sender)
@@ -469,6 +632,7 @@ def process_account(
                     _logger.info('[%s] READ (no notify) — from: %s | subject: %s', name, sender, email.subject)
                     result['silenced'] += 1
                 r.mark_as_read(email)
+        _sync_important_toasts(name, important_uids)
         result['status'] = 'ok'
         result['checked_at'] = _dt.now().isoformat(timespec='seconds')
         return result
@@ -1727,6 +1891,23 @@ def api_monitoring():
         _logger.exception('Monitoring control error: %s', exc)
         return jsonify({'error': str(exc)}), 500
 
+@web_app.route('/api/toast-action', methods=['POST'])
+def api_toast_action():
+    body = request.get_json(silent=True) or {}
+    action = body.get('action', '')
+    token = str(body.get('token', ''))
+    if action != 'read' or not token:
+        return jsonify({'error': 'Invalid action.'}), 400
+    try:
+        ok, error = _mark_read_from_toast(token)
+    except Exception as exc:
+        _logger.exception('Mark-as-read from notification failed: %s', exc)
+        ok, error = False, f'Could not mark the email as read: {type(exc).__name__}: {exc}'
+    if not ok:
+        notify('EmailManager', error)
+        return jsonify({'error': error}), 400
+    return jsonify({'ok': True})
+
 @web_app.route('/api/test-connection', methods=['POST'])
 def api_test_connection():
     body = request.get_json(silent=True) or {}
@@ -1875,6 +2056,10 @@ def _run_flask() -> None:
 
 # ── Entry point ────────────────────────────────────────────────────────────────
 if __name__ == '__main__':
+    if len(sys.argv) >= 3 and sys.argv[1] == '--toast-action':
+        _handle_toast_action_cli(sys.argv[2])
+        sys.exit(0)
+
     ensure_config_dir()
     _logger.info('═' * 50)
     _logger.info('EmailManager starting — log: %s', LOG_PATH)
@@ -1882,6 +2067,7 @@ if __name__ == '__main__':
     _startup_config = read_config()
     _notifications_enabled = _startup_config.get('notifications_enabled', True)
     set_start_with_windows(bool(_startup_config.get('start_with_windows', False)))
+    register_toast_protocol()
 
     flask_thread = threading.Thread(target=_run_flask, daemon=True)
     flask_thread.start()
