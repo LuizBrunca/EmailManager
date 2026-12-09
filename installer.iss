@@ -1,5 +1,5 @@
 #define MyAppName "EmailManager"
-#define MyAppVersion "1.7.6"
+#define MyAppVersion "1.7.7"
 #define MyAppPublisher "Luiz Brunca"
 #define MyAppURL "https://github.com/LuizBrunca/EmailManager"
 #define MyAppExeName "emailmanager.exe"

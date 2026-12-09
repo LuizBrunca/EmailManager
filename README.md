@@ -11,6 +11,8 @@ A lightweight Windows desktop app that monitors multiple IMAP email accounts and
 - **Multi-account** — monitor as many IMAP accounts as you want simultaneously
 - **Native Windows notifications** — uses `Windows.UI.Notifications` with an "Open email" action button that opens your webmail
 - **System tray control** — Start / Restart / Stop / Toggle Notifications / Exit, no console window
+- **Live health dashboard** — see monitoring state, notification state, account count, last cycle, and per-account health at a glance
+- **Connection testing** — validate IMAP credentials and server settings before saving an account
 - **Blacklist** — senders on the blacklist are automatically moved to trash and skipped
 - **Whitelist** — when set, only senders on the whitelist trigger notifications; all others are silently marked as read
 - **Importants** — senders on this list always trigger notifications and the email is **left unread** so alerts repeat every cycle until you read it manually
@@ -18,7 +20,7 @@ A lightweight Windows desktop app that monitors multiple IMAP email accounts and
 - **Global notifications toggle** — mute all toast notifications from the tray icon with one click, no need to open Settings
 - **Code detection** — emails whose body contains the word "code" or "código" show the full body inline in the notification (useful for OTP / auth codes)
 - **Configurable interval** — set polling frequency in the Settings UI
-- **Web UI** — configure everything through a built-in settings page; no manual file editing needed
+- **Responsive web UI** — configure and control monitoring through a polished built-in dashboard; no manual file editing needed
 - **Portable** — compiles to a single `.exe` with no installer needed
 
 ---
@@ -100,7 +102,7 @@ Right-click the tray icon → **Notifications: On/Off** mutes all toast notifica
 
 ## Cleanup
 
-Right-click the tray icon → **Cleanup** to bulk-delete emails by sender, date range, or both — with a preview before deletion.
+Right-click the tray icon → **Cleanup** to bulk-delete emails by sender, date range, or both. Deletion requires a matching preview, and the app stops if the mailbox contents or filters change between preview and deletion.
 
 ---
 

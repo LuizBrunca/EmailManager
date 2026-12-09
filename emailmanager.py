@@ -29,7 +29,7 @@ FLASK_PORT = 5050
 
 # ── Version ────────────────────────────────────────────────────────────────────
 # Keep in sync with installer.iss's MyAppVersion when cutting a release.
-APP_VERSION       = '1.7.6'
+APP_VERSION       = '1.7.7'
 RELEASES_URL      = 'https://github.com/LuizBrunca/EmailManager/releases/latest'
 
 # ── Logger ─────────────────────────────────────────────────────────────────────
@@ -45,6 +45,34 @@ stop_event = threading.Event()
 bg_thread: threading.Thread | None = None
 tray_icon: Icon | None = None  # type: ignore
 _notifications_enabled: bool = True
+_state_lock = threading.Lock()
+_runtime_state: dict[str, Any] = {
+    'cycle': 0,
+    'last_cycle_at': None,
+    'started_at': None,
+    'accounts': {},
+}
+
+def _update_runtime_state(**changes: Any) -> None:
+    with _state_lock:
+        _runtime_state.update(changes)
+
+def _update_account_state(name: str, **changes: Any) -> None:
+    with _state_lock:
+        current = dict(_runtime_state['accounts'].get(name, {}))
+        current.update(changes)
+        _runtime_state['accounts'][name] = current
+
+def _runtime_snapshot() -> dict[str, Any]:
+    with _state_lock:
+        snapshot = dict(_runtime_state)
+        snapshot['accounts'] = [
+            {'name': name, **state}
+            for name, state in _runtime_state['accounts'].items()
+        ]
+    snapshot['monitoring'] = bool(bg_thread and bg_thread.is_alive() and not stop_event.is_set())
+    snapshot['notifications_enabled'] = _notifications_enabled
+    return snapshot
 
 # ── Flask app ──────────────────────────────────────────────────────────────────
 logging.getLogger('werkzeug').setLevel(logging.ERROR)
@@ -78,6 +106,52 @@ def write_config(config: dict[str, Any]) -> None:
     ensure_config_dir()
     with open(CONFIG_PATH, 'w', encoding='utf-8') as f:
         json.dump(config, f, indent=2, ensure_ascii=False)
+
+def _validate_config(data: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    try:
+        interval = int(data.get('interval', 30))
+        if interval < 10:
+            errors.append('Check interval must be at least 10 seconds.')
+    except (TypeError, ValueError):
+        errors.append('Check interval must be a number.')
+
+    accounts = data.get('accounts', [])
+    if not isinstance(accounts, list):
+        return errors + ['Accounts must be a list.']
+
+    seen_names: set[str] = set()
+    for index, account in enumerate(accounts, start=1):
+        if not isinstance(account, dict):
+            errors.append(f'Account {index} is invalid.')
+            continue
+        account_auth = account.get('account') if isinstance(account.get('account'), dict) else {}
+        account_imap = account.get('imap') if isinstance(account.get('imap'), dict) else {}
+        name = str(account.get('nome', '')).strip()
+        email_address = str(account_auth.get('email', '')).strip()
+        password = str(account_auth.get('auth_value', ''))
+        server = str(account_imap.get('server', '')).strip()
+        try:
+            port = int(account_imap.get('port', 0))
+        except (TypeError, ValueError):
+            port = 0
+
+        label = name or f'Account {index}'
+        if not name:
+            errors.append(f'Account {index}: name is required.')
+        elif name.casefold() in seen_names:
+            errors.append(f'Duplicate account name: {name}.')
+        else:
+            seen_names.add(name.casefold())
+        if not email_address or '@' not in email_address:
+            errors.append(f'{label}: enter a valid email address.')
+        if not password:
+            errors.append(f'{label}: password or app password is required.')
+        if not server:
+            errors.append(f'{label}: IMAP server is required.')
+        if not 1 <= port <= 65535:
+            errors.append(f'{label}: IMAP port must be between 1 and 65535.')
+    return errors
 
 # ── Start with Windows ────────────────────────────────────────────────────────
 _RUN_KEY_PATH   = r'Software\Microsoft\Windows\CurrentVersion\Run'
@@ -131,7 +205,7 @@ def _imap_connect(acct_cfg: dict) -> imaplib.IMAP4_SSL:
     if not imap.get('verify_ssl', True):
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-    conn = imaplib.IMAP4_SSL(imap['server'], int(imap['port']), ssl_context=ctx)
+    conn = imaplib.IMAP4_SSL(imap['server'], int(imap['port']), ssl_context=ctx, timeout=15)
     conn.login(acc['email'], acc['auth_value'])
     return conn
 
@@ -158,8 +232,23 @@ def _build_criteria(sender: str, date_from: str, date_to: str) -> str:
     if date_from:
         parts.append(f'SINCE {_imap_date(date_from)}')
     if date_to:
-        parts.append(f'BEFORE {_imap_date(date_to)}')
+        # IMAP BEFORE is exclusive; add one day so the date selected in the UI
+        # is included in the cleanup range.
+        inclusive_end = (_dt.strptime(date_to, '%Y-%m-%d') + _timedelta(days=1)).strftime('%Y-%m-%d')
+        parts.append(f'BEFORE {_imap_date(inclusive_end)}')
     return '(' + (' '.join(parts) if parts else 'ALL') + ')'
+
+def _cleanup_filter_error(sender: str, date_from: str, date_to: str) -> str | None:
+    if not sender and not date_from and not date_to:
+        return 'Set at least one filter.'
+    try:
+        start = _dt.strptime(date_from, '%Y-%m-%d') if date_from else None
+        end = _dt.strptime(date_to, '%Y-%m-%d') if date_to else None
+    except ValueError:
+        return 'Enter valid cleanup dates.'
+    if start and end and start > end:
+        return 'The start date cannot be after the end date.'
+    return None
 
 _UID_RE = _re_compile(r'UID (\d+)')
 
@@ -244,9 +333,30 @@ def _batch_store(conn: imaplib.IMAP4_SSL, uids: list[bytes], flag: str) -> None:
 def _ps_escape(value: str) -> str:
     return value.replace("'", "''")
 
+# The toast is built by a PowerShell script passed on the command line, and
+# Windows caps a command line at 32,767 chars (WinError 206 beyond that). A toast
+# only shows a few lines anyway, so cap the text well below that.
+_NOTIFY_MAX_TITLE   = 200
+_NOTIFY_MAX_MESSAGE = 1000
+
+def _truncate(value: str, limit: int) -> str:
+    return value if len(value) <= limit else value[:limit - 1] + '…'
+
 def notify(title: str, message: str, url: str = '') -> None:
     if not _notifications_enabled:
         return
+    try:
+        _show_toast(
+            _truncate(title, _NOTIFY_MAX_TITLE),
+            _truncate(message, _NOTIFY_MAX_MESSAGE),
+            url,
+        )
+    except Exception:
+        # A failed toast must never abort email processing — otherwise the
+        # email is left unread and the same failure repeats every cycle.
+        _logger.exception('Could not show notification: %s', _truncate(title, 100))
+
+def _show_toast(title: str, message: str, url: str) -> None:
     t = _ps_escape(title)
     m = _ps_escape(message)
     u = _ps_escape(url)
@@ -299,11 +409,21 @@ def process_account(
     black_list: list[str], white_list: list[str], important_list: list[str],
     notify_enabled: bool = True, notify_non_important: bool = True,
     notify_max_age_days: int = 5,
-) -> None:
+) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        'status': 'checking',
+        'checked_at': _dt.now().isoformat(timespec='seconds'),
+        'unread': 0,
+        'notified': 0,
+        'silenced': 0,
+        'trashed': 0,
+        'error': None,
+    }
     _logger.debug('Checking account: %s', name)
     try:
         with reader as r:
             emails: list[EzMail] = r.fetch_unread()
+            result['unread'] = len(emails)
             _logger.info('[%s] %d unread email(s) found', name, len(emails))
             for email in emails:
                 sender = findall(r"<(.*?)>", email.sender)[0] if '<' in email.sender else email.sender
@@ -313,6 +433,7 @@ def process_account(
                 if any(b in sender for b in black_list):
                     _logger.info('[%s] BLACKLISTED — trashed: %s', name, sender)
                     r.move_to_trash(email)
+                    result['trashed'] += 1
                     continue
 
                 if any(i in sender for i in important_list):
@@ -323,13 +444,16 @@ def process_account(
                     if notify_enabled and recent:
                         _logger.info('[%s] IMPORTANT — notifying (left unread): %s', name, sender)
                         notify(f'New email — {name}', message, url)
+                        result['notified'] += 1
                     else:
-                        _logger.info('[%s] IMPORTANT — too old to notify, left unread: %s', name, sender)
+                        _logger.info('[%s] IMPORTANT — notification suppressed, left unread: %s', name, sender)
+                        result['silenced'] += 1
                     continue  # intentionally NOT marking as read
 
                 if white_list and not any(w in sender for w in white_list):
                     _logger.info('[%s] NOT IN WHITELIST — silenced: %s', name, sender)
                     r.mark_as_read(email)
+                    result['silenced'] += 1
                     continue
 
                 message = f'From: {sender}\nSubject: {email.subject}'
@@ -340,16 +464,27 @@ def process_account(
                 if notify_enabled and notify_non_important and recent:
                     _logger.info('[%s] NOTIFYING — from: %s | subject: %s', name, sender, email.subject)
                     notify(f'New email — {name}', message, url)
+                    result['notified'] += 1
                 else:
                     _logger.info('[%s] READ (no notify) — from: %s | subject: %s', name, sender, email.subject)
+                    result['silenced'] += 1
                 r.mark_as_read(email)
+        result['status'] = 'ok'
+        result['checked_at'] = _dt.now().isoformat(timespec='seconds')
+        return result
     except Exception as exc:
         _logger.exception('[%s] Error: %s — %s', name, type(exc).__name__, exc)
+        result.update({
+            'status': 'error',
+            'checked_at': _dt.now().isoformat(timespec='seconds'),
+            'error': f'{type(exc).__name__}: {exc}',
+        })
         if notify_enabled:
             try:
                 notify('EmailManager', f'Error reading {name}: {type(exc).__name__}: {exc}')
             except Exception:
                 pass
+        return result
 
 def _background_loop(event: threading.Event) -> None:
     _logger.info('Background loop starting')
@@ -370,16 +505,20 @@ def _background_loop(event: threading.Event) -> None:
     cycle = 0
     while not event.is_set():
         cycle += 1
+        cycle_at = _dt.now().isoformat(timespec='seconds')
+        _update_runtime_state(cycle=cycle, last_cycle_at=cycle_at)
         _logger.debug('── Cycle %d ──', cycle)
         for account in readers:
             if event.is_set():
                 break
-            process_account(
+            _update_account_state(account['name'], status='checking', checked_at=cycle_at)
+            account_result = process_account(
                 account['name'], account['reader'],
                 account['url'], account['black_list'], account['white_list'], account['important_list'],
                 account['notify'], account['notify_non_important'],
                 notify_max_age_days,
             )
+            _update_account_state(account['name'], **account_result)
         event.wait(interval)
     _logger.info('Background loop stopped')
 
@@ -395,6 +534,7 @@ def _start() -> None:
         return
     _logger.info('Starting monitoring')
     stop_event = threading.Event()
+    _update_runtime_state(started_at=_dt.now().isoformat(timespec='seconds'), accounts={})
     bg_thread = threading.Thread(target=_background_loop, args=(stop_event,), daemon=True)
     bg_thread.start()
     _update_icon()
@@ -451,8 +591,6 @@ def on_exit(tray: Icon, _item: MenuItem) -> None:
 
 # ── Shared design system ─────────────────────────────────────────────────────
 _BASE_CSS = r"""
-  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
-
   :root {
     color-scheme: dark;
     --bg:            #05060a;
@@ -480,8 +618,11 @@ _BASE_CSS = r"""
   html { color-scheme: dark; }
 
   body {
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    background: var(--bg);
+    font-family: 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+    background:
+      radial-gradient(circle at 12% -10%, rgba(63,142,240,.16), transparent 34rem),
+      radial-gradient(circle at 94% 10%, rgba(67,193,154,.08), transparent 28rem),
+      var(--bg);
     color: var(--text);
     min-height: 100vh;
     padding-bottom: 96px;
@@ -509,6 +650,10 @@ _BASE_CSS = r"""
     position: sticky;
     top: 0;
     z-index: 50;
+  }
+  .topbar::after {
+    content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px;
+    background: linear-gradient(90deg, transparent, var(--accent-line), transparent);
   }
   .topbar .brand { display: flex; align-items: center; gap: 10px; }
   .topbar .brand svg { color: var(--accent); flex-shrink: 0; }
@@ -542,7 +687,24 @@ _BASE_CSS = r"""
   .topnav-link.active { color: var(--accent-soft); }
   .topnav-link.active::after { transform: scaleX(1); }
 
-  .container { max-width: 860px; margin: 40px auto; padding: 0 20px; }
+  .container { max-width: 1040px; margin: 36px auto; padding: 0 24px; }
+
+  /* Page heading and live overview */
+  .page-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin-bottom: 22px; }
+  .eyebrow { color: var(--accent-soft); text-transform: uppercase; letter-spacing: .16em; font-size: .7rem; font-weight: 700; margin-bottom: 7px; }
+  .page-heading h2 { font-size: clamp(1.6rem, 3vw, 2.25rem); line-height: 1.12; letter-spacing: -.035em; }
+  .page-heading p { color: var(--text-muted); font-size: .88rem; margin-top: 8px; max-width: 580px; line-height: 1.55; }
+  .quick-actions { display: flex; gap: 8px; flex-shrink: 0; }
+  .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 22px; }
+  .stat-card { background: rgba(11,12,18,.84); border: 1px solid var(--card-border); border-radius: 12px; padding: 16px 17px; box-shadow: var(--shadow-sm); min-width: 0; }
+  .stat-label { color: var(--text-faint); font-size: .68rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; margin-bottom: 9px; }
+  .stat-value { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: .9rem; font-weight: 650; min-width: 0; }
+  .stat-value-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint); box-shadow: 0 0 0 4px rgba(92,101,119,.12); flex: 0 0 auto; }
+  .status-dot.ok { background: var(--success); box-shadow: 0 0 0 4px rgba(69,193,122,.12), 0 0 16px rgba(69,193,122,.3); }
+  .status-dot.error { background: var(--danger); box-shadow: 0 0 0 4px rgba(224,85,74,.12); }
+  .status-dot.checking { background: #e5ad4c; box-shadow: 0 0 0 4px rgba(229,173,76,.12); animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .45; } }
 
   /* Cards */
   .card {
@@ -621,6 +783,7 @@ _BASE_CSS = r"""
   .btn svg { flex-shrink: 0; }
   .btn:active { transform: translateY(1px); }
   .btn:disabled { opacity: .4; cursor: not-allowed; transform: none; }
+  .btn-icon { padding: 9px 11px; }
 
   .btn-primary {
     background: var(--accent);
@@ -699,6 +862,20 @@ _BASE_CSS = r"""
     .bottom-bar { flex-direction: column; align-items: stretch; }
     .bottom-bar .bar-meta { position: static; transform: none; text-align: center; }
   }
+  @media (max-width: 800px) {
+    .stats-grid { grid-template-columns: 1fr 1fr; }
+    .page-heading { align-items: flex-start; flex-direction: column; }
+    .quick-actions { width: 100%; flex-wrap: wrap; }
+    .topbar { padding: 14px 20px; }
+    .topnav { margin-left: auto; gap: 14px; }
+  }
+  @media (max-width: 460px) {
+    .container { padding: 0 14px; margin-top: 24px; }
+    .stats-grid { grid-template-columns: 1fr; }
+    .card { padding: 21px 18px; }
+    .topbar h1 { display: none; }
+    .topnav { margin-left: 0; }
+  }
 """
 
 _BRAND_SVG = r"""<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5 12 13l9-6.5"/><rect x="3" y="5" width="18" height="14" rx="2.5"/></svg>"""
@@ -734,6 +911,10 @@ _SETTINGS_HTML = r"""<!DOCTYPE html>
     gap: 10px;
   }
   .acct-header:hover { background: rgba(91,147,209,.06); }
+  .acct-health { width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); flex: 0 0 auto; }
+  .acct-health.ok { background: var(--success); box-shadow: 0 0 10px rgba(69,193,122,.35); }
+  .acct-health.error { background: var(--danger); }
+  .acct-health.checking { background: #e5ad4c; animation: pulse 1.2s ease-in-out infinite; }
   .acct-name  { font-weight: 600; font-size: .89rem; flex: 1; color: var(--text); }
   .acct-email { font-size: .78rem; color: var(--text-faint); }
   .chevron { transition: transform .2s; color: var(--accent); flex-shrink: 0; }
@@ -741,7 +922,17 @@ _SETTINGS_HTML = r"""<!DOCTYPE html>
 
   .acct-body { padding: 4px 18px 18px; display: none; }
   .acct-body.open { display: block; }
-  .acct-footer { display: flex; justify-content: flex-end; padding-top: 4px; border-top: 1px dashed var(--card-border); margin-top: 4px; }
+  .acct-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 12px; border-top: 1px dashed var(--card-border); margin-top: 4px; }
+  .acct-footer-actions { display: flex; gap: 8px; }
+  .connection-status { color: var(--text-faint); font-size: .75rem; min-height: 1.1em; }
+  .connection-status.ok { color: var(--success); }
+  .connection-status.err { color: #e6928c; }
+  .password-wrap { display: flex; position: relative; }
+  .password-wrap input { width: 100%; padding-right: 42px; }
+  .password-toggle { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); border: 0; background: transparent; color: var(--text-faint); padding: 6px; cursor: pointer; border-radius: 6px; line-height: 0; }
+  .password-toggle:hover { color: var(--accent-soft); background: var(--accent-dim); }
+  .dirty-indicator { color: #e5ad4c; display: none; }
+  .dirty-indicator.show { display: inline; }
 </style>
 </head>
 <body>
@@ -755,6 +946,26 @@ _SETTINGS_HTML = r"""<!DOCTYPE html>
 </div>
 
 <div class="container">
+
+  <section class="page-heading">
+    <div>
+      <div class="eyebrow">Local inbox control</div>
+      <h2>Your mail, quietly under control.</h2>
+      <p>Monitor every configured inbox, tune notifications, and catch connection issues before they become missed messages.</p>
+    </div>
+    <div class="quick-actions">
+      <button class="btn btn-outline btn-sm" id="notifications-btn" onclick="monitorAction('toggle_notifications')">Notifications</button>
+      <button class="btn btn-outline btn-sm" id="monitor-btn" onclick="monitorAction('stop')">Stop</button>
+      <button class="btn btn-outline btn-sm" onclick="monitorAction('restart')">Restart</button>
+    </div>
+  </section>
+
+  <section class="stats-grid" aria-label="Monitoring status">
+    <div class="stat-card"><div class="stat-label">Monitoring</div><div class="stat-value"><span id="monitor-dot" class="status-dot"></span><span id="monitor-value" class="stat-value-text">Loading…</span></div></div>
+    <div class="stat-card"><div class="stat-label">Notifications</div><div class="stat-value"><span id="notification-dot" class="status-dot"></span><span id="notification-value" class="stat-value-text">Loading…</span></div></div>
+    <div class="stat-card"><div class="stat-label">Accounts</div><div class="stat-value"><span class="status-dot ok"></span><span id="account-count" class="stat-value-text">0 configured</span></div></div>
+    <div class="stat-card"><div class="stat-label">Last check</div><div class="stat-value"><span class="status-dot" id="cycle-dot"></span><span id="last-cycle" class="stat-value-text">Not yet</span></div></div>
+  </section>
 
   <div class="card">
     <div class="card-title"><span class="title-lead"><span class="title-bar"></span>General</span></div>
@@ -794,7 +1005,7 @@ _SETTINGS_HTML = r"""<!DOCTYPE html>
 
 <div class="bottom-bar">
   <div class="bar-actions">
-    <button class="btn btn-primary" onclick="saveSettings()">
+    <button class="btn btn-primary" id="save-btn" onclick="saveSettings()">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M17 21v-8H7v8M7 3v5h8"/></svg>
       Save &amp; Apply
     </button>
@@ -802,6 +1013,7 @@ _SETTINGS_HTML = r"""<!DOCTYPE html>
   </div>
   <span class="bar-meta">
     Log: <code>{{ log_path }}</code><br>
+    <span id="dirty-indicator" class="dirty-indicator">Unsaved changes &nbsp;·&nbsp;</span>
     Saving restarts monitoring. &nbsp;·&nbsp;
     v{{ version }} &nbsp;·&nbsp;
     <a href="{{ releases_url }}" target="_blank" rel="noopener">Check for updates</a>
@@ -811,6 +1023,7 @@ _SETTINGS_HTML = r"""<!DOCTYPE html>
 <template id="acct-tpl">
   <div class="acct-card">
     <div class="acct-header" onclick="toggleAcct(this)">
+      <span class="acct-health" title="No recent check"></span>
       <span class="acct-name">New Account</span>
       <span class="acct-email"></span>
       <svg class="chevron open" width="16" height="16" viewBox="0 0 24 24" fill="none"
@@ -822,7 +1035,7 @@ _SETTINGS_HTML = r"""<!DOCTYPE html>
       <div class="form-grid">
         <div class="form-row">
           <label>Account name</label>
-          <input type="text" name="nome" placeholder="e.g. Work Gmail" autocomplete="off">
+          <input type="text" name="nome" placeholder="e.g. Work Gmail" autocomplete="off" required>
         </div>
         <label class="form-row-checkbox span-2">
           <input type="checkbox" name="notify" checked>
@@ -839,19 +1052,24 @@ _SETTINGS_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="form-row">
           <label>Email address</label>
-          <input type="email" name="email" placeholder="you@example.com" autocomplete="off">
+          <input type="email" name="email" placeholder="you@example.com" autocomplete="off" required>
         </div>
         <div class="form-row">
           <label>Password / App Password</label>
-          <input type="password" name="auth_value" placeholder="••••••••" autocomplete="new-password">
+          <div class="password-wrap">
+            <input type="password" name="auth_value" placeholder="••••••••" autocomplete="new-password" required>
+            <button class="password-toggle" type="button" onclick="togglePassword(this)" title="Show password" aria-label="Show password">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
+          </div>
         </div>
         <div class="form-row">
           <label>IMAP server</label>
-          <input type="text" name="imap_server" placeholder="imap.gmail.com" value="imap.gmail.com">
+          <input type="text" name="imap_server" placeholder="imap.gmail.com" value="imap.gmail.com" required>
         </div>
         <div class="form-row">
           <label>IMAP port</label>
-          <input type="number" name="imap_port" value="993">
+          <input type="number" name="imap_port" value="993" min="1" max="65535" required>
         </div>
         <label class="form-row-checkbox span-2">
           <input type="checkbox" name="verify_ssl" checked>
@@ -874,16 +1092,38 @@ _SETTINGS_HTML = r"""<!DOCTYPE html>
         </div>
       </div>
       <div class="acct-footer">
-        <button class="btn btn-ghost-danger btn-sm" onclick="removeAcct(this)">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0-1 14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2L4 6"/></svg>
-          Remove Account
-        </button>
+        <span class="connection-status"></span>
+        <div class="acct-footer-actions">
+          <button class="btn btn-outline btn-sm" onclick="testConnection(this)">Test connection</button>
+          <button class="btn btn-ghost-danger btn-sm" onclick="removeAcct(this)">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0-1 14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2L4 6"/></svg>
+            Remove
+          </button>
+        </div>
       </div>
     </div>
   </div>
 </template>
 
 <script>
+let configLoaded = false;
+let isDirty = false;
+
+function setDirty(value = true) {
+  if (!configLoaded && value) return;
+  isDirty = value;
+  document.getElementById('dirty-indicator').classList.toggle('show', value);
+}
+
+function showStatus(message, cls = '', autoHide = true) {
+  const el = document.getElementById('status');
+  el.className = cls;
+  el.textContent = message;
+  if (autoHide && message) setTimeout(() => {
+    if (el.textContent === message) { el.className = ''; el.textContent = ''; }
+  }, 4500);
+}
+
 function toggleAcct(header) {
   const body    = header.nextElementSibling;
   const chevron = header.querySelector('.chevron');
@@ -901,12 +1141,15 @@ function updateHeader(card) {
 document.addEventListener('input', e => {
   const card = e.target.closest('.acct-card');
   if (card) updateHeader(card);
+  setDirty();
 });
+document.addEventListener('change', () => setDirty());
 
 function syncEmpty() {
   const empty = document.getElementById('no-accounts');
   const has   = document.querySelectorAll('.acct-card').length > 0;
   empty.style.display = has ? 'none' : 'block';
+  document.getElementById('account-count').textContent = `${document.querySelectorAll('.acct-card').length} configured`;
 }
 
 function appendCard(acct) {
@@ -935,14 +1178,26 @@ function appendCard(acct) {
 
 function addAccount() {
   appendCard(null);
+  setDirty();
   const card = document.querySelector('.acct-card:last-child');
   card.scrollIntoView({ behavior: 'smooth', block: 'center' });
   card.querySelector('[name=nome]').focus();
 }
 
 function removeAcct(btn) {
+  const name = btn.closest('.acct-card').querySelector('[name=nome]').value || 'this account';
+  if (!confirm(`Remove ${name} from EmailManager?`)) return;
   btn.closest('.acct-card').remove();
   syncEmpty();
+  setDirty();
+}
+
+function togglePassword(btn) {
+  const input = btn.previousElementSibling;
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  btn.title = show ? 'Hide password' : 'Show password';
+  btn.setAttribute('aria-label', btn.title);
 }
 
 function readCard(card) {
@@ -963,16 +1218,125 @@ function readCard(card) {
 }
 
 async function loadConfig() {
-  const res    = await fetch('/api/config');
-  const config = await res.json();
-  document.getElementById('interval').value = config.interval || 30;
-  document.getElementById('notify_max_age_days').value = config.notify_max_age_days ?? 5;
-  document.getElementById('start_with_windows').checked = !!config.start_with_windows;
-  (config.accounts || []).forEach(appendCard);
-  syncEmpty();
+  try {
+    const res    = await fetch('/api/config');
+    const config = await res.json();
+    document.getElementById('interval').value = config.interval || 30;
+    document.getElementById('notify_max_age_days').value = config.notify_max_age_days ?? 5;
+    document.getElementById('start_with_windows').checked = !!config.start_with_windows;
+    (config.accounts || []).forEach(appendCard);
+    syncEmpty();
+    configLoaded = true;
+    setDirty(false);
+  } catch {
+    showStatus('Could not load settings.', 'err', false);
+  }
+}
+
+function validateSettings() {
+  const invalid = Array.from(document.querySelectorAll('input[required]')).find(input => !input.checkValidity());
+  if (invalid) {
+    const body = invalid.closest('.acct-body');
+    if (body) {
+      body.classList.add('open');
+      body.previousElementSibling.querySelector('.chevron').classList.add('open');
+    }
+    invalid.reportValidity();
+    invalid.focus();
+    return false;
+  }
+  const names = Array.from(document.querySelectorAll('[name=nome]')).map(el => el.value.trim().toLowerCase());
+  if (new Set(names).size !== names.length) {
+    showStatus('Account names must be unique.', 'err');
+    return false;
+  }
+  return true;
+}
+
+async function testConnection(btn) {
+  const card = btn.closest('.acct-card');
+  const status = card.querySelector('.connection-status');
+  const required = Array.from(card.querySelectorAll('input[required]')).find(input => !input.checkValidity());
+  if (required) { required.reportValidity(); required.focus(); return; }
+  const original = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Testing…';
+  status.className = 'connection-status';
+  status.textContent = 'Connecting securely to the IMAP server…';
+  try {
+    const res = await fetch('/api/test-connection', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({account: readCard(card)}),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Connection failed.');
+    status.className = 'connection-status ok';
+    status.textContent = `✓ Connected · ${data.folders} folder(s) found`;
+  } catch (error) {
+    status.className = 'connection-status err';
+    status.textContent = `✗ ${error.message}`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = original;
+  }
+}
+
+function formatCheckTime(value) {
+  if (!value) return 'Not yet';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString([], {month:'short', day:'2-digit', hour:'2-digit', minute:'2-digit'});
+}
+
+async function loadRuntimeStatus() {
+  try {
+    const res = await fetch('/api/status', {cache:'no-store'});
+    const state = await res.json();
+    const running = !!state.monitoring;
+    const notifications = !!state.notifications_enabled;
+    document.getElementById('monitor-value').textContent = running ? 'Active' : 'Stopped';
+    document.getElementById('monitor-dot').className = `status-dot ${running ? 'ok' : 'error'}`;
+    document.getElementById('notification-value').textContent = notifications ? 'Enabled' : 'Muted';
+    document.getElementById('notification-dot').className = `status-dot ${notifications ? 'ok' : 'error'}`;
+    document.getElementById('notifications-btn').textContent = notifications ? 'Mute notifications' : 'Enable notifications';
+    const monitorBtn = document.getElementById('monitor-btn');
+    monitorBtn.textContent = running ? 'Stop' : 'Start';
+    monitorBtn.onclick = () => monitorAction(running ? 'stop' : 'start');
+    document.getElementById('last-cycle').textContent = formatCheckTime(state.last_cycle_at);
+    document.getElementById('cycle-dot').className = `status-dot ${state.last_cycle_at ? 'ok' : ''}`;
+
+    document.querySelectorAll('.acct-card').forEach(card => {
+      const name = card.querySelector('[name=nome]').value;
+      const accountState = (state.accounts || []).find(item => item.name === name);
+      const dot = card.querySelector('.acct-health');
+      dot.className = `acct-health ${accountState?.status || ''}`;
+      dot.title = accountState
+        ? `${accountState.status === 'ok' ? 'Healthy' : accountState.status} · ${formatCheckTime(accountState.checked_at)}${accountState.error ? ' · ' + accountState.error : ''}`
+        : 'No recent check';
+    });
+  } catch {
+    document.getElementById('monitor-value').textContent = 'Unavailable';
+    document.getElementById('monitor-dot').className = 'status-dot error';
+  }
+}
+
+async function monitorAction(action) {
+  showStatus(`${action === 'toggle_notifications' ? 'Updating notifications' : 'Updating monitoring'}…`, 'info', false);
+  try {
+    const res = await fetch('/api/monitoring', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({action}),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Action failed.');
+    showStatus('✓ Updated.', 'ok');
+    setTimeout(loadRuntimeStatus, action === 'restart' ? 500 : 100);
+  } catch (error) {
+    showStatus(`✗ ${error.message}`, 'err');
+  }
 }
 
 async function saveSettings() {
+  if (!validateSettings()) return;
   const payload = {
     interval: parseInt(document.getElementById('interval').value) || 30,
     notify_max_age_days: parseInt(document.getElementById('notify_max_age_days').value) || 0,
@@ -980,9 +1344,9 @@ async function saveSettings() {
     accounts: Array.from(document.querySelectorAll('.acct-card')).map(readCard),
   };
 
-  const el = document.getElementById('status');
-  el.className = '';
-  el.textContent = '';
+  const saveBtn = document.getElementById('save-btn');
+  saveBtn.disabled = true;
+  showStatus('Saving settings…', 'info', false);
 
   try {
     const res  = await fetch('/api/config', {
@@ -992,21 +1356,33 @@ async function saveSettings() {
     });
     const data = await res.json();
     if (res.ok) {
-      el.className   = 'ok';
-      el.textContent = '✓ Saved — monitoring restarted.';
+      setDirty(false);
+      showStatus('✓ Saved — monitoring restarted.', 'ok');
+      setTimeout(loadRuntimeStatus, 600);
     } else {
-      el.className   = 'err';
-      el.textContent = '✗ ' + (data.error || 'Unknown error');
+      showStatus('✗ ' + (data.error || 'Unknown error'), 'err');
     }
   } catch {
-    el.className   = 'err';
-    el.textContent = '✗ Could not reach the app.';
+    showStatus('✗ Could not reach the app.', 'err');
+  } finally {
+    saveBtn.disabled = false;
   }
-
-  setTimeout(() => { el.className = ''; el.textContent = ''; }, 4000);
 }
 
 loadConfig();
+loadRuntimeStatus();
+setInterval(loadRuntimeStatus, 5000);
+window.addEventListener('beforeunload', event => {
+  if (!isDirty) return;
+  event.preventDefault();
+  event.returnValue = '';
+});
+document.addEventListener('keydown', event => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+    event.preventDefault();
+    saveSettings();
+  }
+});
 </script>
 </body>
 </html>"""
@@ -1056,6 +1432,14 @@ _CLEANUP_HTML = r"""<!DOCTYPE html>
 </div>
 
 <div class="container">
+
+  <section class="page-heading">
+    <div>
+      <div class="eyebrow">Mailbox cleanup</div>
+      <h2>Find the noise. Remove it safely.</h2>
+      <p>Search a real IMAP folder, review the exact matches, and only then permanently remove the selected batch.</p>
+    </div>
+  </section>
 
   <div class="card">
     <div class="card-title"><span class="title-lead"><span class="title-bar"></span>Target</span></div>
@@ -1124,6 +1508,7 @@ _CLEANUP_HTML = r"""<!DOCTYPE html>
 
 <script>
 let totalFound = 0;
+let previewSignature = '';
 
 async function loadAccounts() {
   const res = await fetch('/api/config');
@@ -1181,13 +1566,26 @@ function setStatus(msg, cls) {
 }
 
 function esc(s) {
-  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+function invalidatePreview() {
+  if (!previewSignature) return;
+  previewSignature = '';
+  totalFound = 0;
+  document.getElementById('results-card').style.display = 'none';
+  document.getElementById('delete-btn').style.display = 'none';
+  setStatus('Filters changed — run Preview again.', 'info');
 }
 
 async function doPreview() {
   const p = payload();
   if (!p.account) { setStatus('Select an account first.', 'err'); return; }
   if (!p.sender && !p.date_from && !p.date_to) { setStatus('Set at least one filter.', 'err'); return; }
+  if (p.date_from && p.date_to && p.date_from > p.date_to) {
+    setStatus('The start date cannot be after the end date.', 'err');
+    return;
+  }
 
   setStatus('Searching…', 'info');
   document.getElementById('preview-btn').disabled = true;
@@ -1202,6 +1600,7 @@ async function doPreview() {
     if (!res.ok) { setStatus(data.error || 'Error', 'err'); return; }
 
     totalFound = data.total;
+    previewSignature = JSON.stringify(p);
     setStatus('', '');
 
     document.getElementById('results-count').textContent = data.total;
@@ -1230,6 +1629,10 @@ async function doPreview() {
 }
 
 async function doDelete() {
+  if (!previewSignature || JSON.stringify(payload()) !== previewSignature) {
+    setStatus('Filters changed — run Preview again.', 'err');
+    return;
+  }
   if (!confirm(`Permanently delete ${totalFound} email(s)?\n\nThis cannot be undone.`)) return;
 
   setStatus('Deleting…', 'info');
@@ -1237,7 +1640,8 @@ async function doDelete() {
 
   try {
     const res  = await fetch('/api/cleanup/delete', {
-      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload()),
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({...payload(), expected_count: totalFound}),
     });
     const data = await res.json();
     if (!res.ok) { setStatus(data.error || 'Error', 'err'); return; }
@@ -1246,6 +1650,7 @@ async function doDelete() {
     document.getElementById('results-card').style.display = 'none';
     document.getElementById('delete-btn').style.display = 'none';
     totalFound = 0;
+    previewSignature = '';
   } catch (e) {
     setStatus('Could not reach the app.', 'err');
   } finally {
@@ -1254,6 +1659,9 @@ async function doDelete() {
 }
 
 loadAccounts();
+['account','folder','sender','date_from','date_to'].forEach(id => {
+  document.getElementById(id).addEventListener(id === 'sender' ? 'input' : 'change', invalidatePreview);
+});
 </script>
 </body>
 </html>"""
@@ -1274,8 +1682,11 @@ def api_get_config():
 @web_app.route('/api/config', methods=['POST'])
 def api_save_config():
     data = request.get_json(silent=True)
-    if not data:
+    if not isinstance(data, dict):
         return jsonify({'error': 'Invalid JSON'}), 400
+    errors = _validate_config(data)
+    if errors:
+        return jsonify({'error': errors[0], 'errors': errors}), 400
     try:
         if 'notifications_enabled' not in data:
             data['notifications_enabled'] = read_config().get('notifications_enabled', True)
@@ -1285,6 +1696,64 @@ def api_save_config():
         return jsonify({'ok': True})
     except Exception as exc:
         return jsonify({'error': str(exc)}), 500
+
+@web_app.route('/api/status', methods=['GET'])
+def api_status():
+    return jsonify(_runtime_snapshot())
+
+@web_app.route('/api/monitoring', methods=['POST'])
+def api_monitoring():
+    global _notifications_enabled
+    body = request.get_json(silent=True) or {}
+    action = body.get('action', '')
+    if action not in {'start', 'stop', 'restart', 'toggle_notifications'}:
+        return jsonify({'error': 'Invalid action.'}), 400
+
+    try:
+        if action == 'start':
+            _start()
+        elif action == 'stop':
+            _stop()
+        elif action == 'restart':
+            threading.Thread(target=_restart, daemon=True).start()
+        else:
+            _notifications_enabled = not _notifications_enabled
+            config = read_config()
+            config['notifications_enabled'] = _notifications_enabled
+            write_config(config)
+            _logger.info('Notifications toggled %s from dashboard', 'ON' if _notifications_enabled else 'OFF')
+        return jsonify({'ok': True, **_runtime_snapshot()})
+    except Exception as exc:
+        _logger.exception('Monitoring control error: %s', exc)
+        return jsonify({'error': str(exc)}), 500
+
+@web_app.route('/api/test-connection', methods=['POST'])
+def api_test_connection():
+    body = request.get_json(silent=True) or {}
+    account = body.get('account')
+    if not isinstance(account, dict):
+        return jsonify({'error': 'Invalid account data.'}), 400
+    errors = _validate_config({'interval': 30, 'accounts': [account]})
+    if errors:
+        return jsonify({'error': errors[0]}), 400
+
+    conn: imaplib.IMAP4_SSL | None = None
+    try:
+        conn = _imap_connect(account)
+        status, _ = conn.select('INBOX', readonly=True)
+        if status != 'OK':
+            raise RuntimeError('Connected, but INBOX could not be opened.')
+        folders = _list_folders(conn)
+        return jsonify({'ok': True, 'folders': len(folders)})
+    except Exception as exc:
+        _logger.warning('Connection test failed for %s: %s', account.get('nome', '?'), exc)
+        return jsonify({'error': f'{type(exc).__name__}: {exc}'}), 400
+    finally:
+        if conn is not None:
+            try:
+                conn.logout()
+            except Exception:
+                pass
 
 @web_app.route('/cleanup')
 def cleanup_page():
@@ -1318,8 +1787,9 @@ def api_cleanup_preview():
     date_from = body.get('date_from', '')
     date_to   = body.get('date_to', '')
 
-    if not sender and not date_from and not date_to:
-        return jsonify({'error': 'Set at least one filter.'}), 400
+    filter_error = _cleanup_filter_error(sender, date_from, date_to)
+    if filter_error:
+        return jsonify({'error': filter_error}), 400
 
     config   = read_config()
     acct_cfg = next((a for a in config.get('accounts', []) if a['nome'] == acct_name), None)
@@ -1352,9 +1822,11 @@ def api_cleanup_delete():
     sender    = body.get('sender', '')
     date_from = body.get('date_from', '')
     date_to   = body.get('date_to', '')
+    expected_count = body.get('expected_count')
 
-    if not sender and not date_from and not date_to:
-        return jsonify({'error': 'Set at least one filter.'}), 400
+    filter_error = _cleanup_filter_error(sender, date_from, date_to)
+    if filter_error:
+        return jsonify({'error': filter_error}), 400
 
     config   = read_config()
     acct_cfg = next((a for a in config.get('accounts', []) if a['nome'] == acct_name), None)
@@ -1370,6 +1842,13 @@ def api_cleanup_delete():
             return jsonify({'error': f'Folder not found: {folder}'}), 400
         _, data = conn.uid('search', None, criteria)
         uids    = data[0].split() if data[0] else []
+
+        if not isinstance(expected_count, int) or expected_count != len(uids):
+            conn.logout()
+            return jsonify({
+                'error': 'Mailbox contents changed since the preview. Run Preview again before deleting.',
+                'actual_count': len(uids),
+            }), 409
 
         if uids:
             if folder.upper().startswith('[GMAIL]/'):
